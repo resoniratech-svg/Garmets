@@ -1,0 +1,9 @@
+@import "tailwindcss";
+
+html { -webkit-tap-highlight-color: transparent; }
+body { @apply bg-white text-slate-900 antialiased; }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--color-indigo-600); }
+
+@media print {
+  @page { size: A4; margin: 8mm; }
+}

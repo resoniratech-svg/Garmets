@@ -13,6 +13,7 @@ import {
   finalPieces,
   finishedGoods,
   finishedQty,
+  NOT_SPLIT,
   gridTotal,
   jobWorkerTotals,
   jobWorkPending,
@@ -164,6 +165,14 @@ describe('D. Finished goods', () => {
     expect(rows[0].packed['30']).toBe(300)
     expect(rows[0].dispatched['30']).toBe(300)
     expect(rows[0].inHand['30']).toBe(0)
+  })
+
+  it('counts packing confirmed before the grid existed as a "Not split" line', () => {
+    const oldPacking = step('packing', 'confirmed', { confirmedAt: '2026-11-01T10:00', form: form({ prodQty: '450' }) })
+    const rows = finishedGoods(db(production([cutting, oldPacking, step('dispatch', 'not_started')])))
+    expect(rows).toHaveLength(1)
+    expect(rows[0].colour).toBe(NOT_SPLIT)
+    expect(rows[0].inHand[NOT_SPLIT]).toBe(450)
   })
 
   it('reads and sorts sizes', () => {

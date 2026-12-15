@@ -453,15 +453,20 @@ export interface FinishedRow {
 
 const styleLabel = (p: Production) => [p.style.styleName, p.style.styleId].filter((x) => x?.trim()).join(' / ')
 
+/** Colour / size used for pieces packed before the colour & size grid existed */
+export const NOT_SPLIT = 'Not split'
+
 /** Stock comes in when Packing is confirmed, and goes out (all of it) when Dispatching is confirmed */
 export function finishedGoods(db: DB): FinishedRow[] {
   const map = new Map<string, FinishedRow>()
   for (const p of db.productions) {
     const pack = stepOf(p, 'packing')
-    if (!pack || pack.status !== 'confirmed' || !pack.packedGrid?.length) continue
+    if (!pack || pack.status !== 'confirmed') continue
+    // Packing confirmed before the grid existed: count its Production QTY as one unsplit line.
+    const grid = pack.packedGrid?.length ? pack.packedGrid : [{ colour: NOT_SPLIT, size: NOT_SPLIT, pcs: toNum(pack.form?.prodQty ?? 0) }]
     const dispatched = stepOf(p, 'dispatch')?.status === 'confirmed'
     const style = styleLabel(p)
-    for (const c of pack.packedGrid) {
+    for (const c of grid) {
       if (!c.pcs) continue
       const key = `${style.toLowerCase()}|${c.colour.trim().toLowerCase()}`
       const row = map.get(key) ?? { key, style, colour: c.colour.trim(), packed: {}, dispatched: {}, inHand: {}, moves: [] }

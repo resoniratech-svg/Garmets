@@ -40,7 +40,8 @@ export default function ProductionList() {
     return c.pieces > 0 ? (
       <span className="whitespace-nowrap">
         <b className="text-slate-900">{money(c.perPiece)}</b>
-        {!p.closedAt && <span className="block text-xs text-amber-700">estimate</span>}
+        {c.wastage > 0 && <span className="block text-xs text-emerald-700">no waste: {money(c.perPieceWithoutWastage)}</span>}
+        {!p.closedAt && c.wastage <= 0 && <span className="block text-xs text-amber-700">estimate</span>}
       </span>
     ) : (
       <span className="text-xs text-slate-400">After Cutting</span>

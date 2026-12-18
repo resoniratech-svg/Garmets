@@ -185,12 +185,12 @@ export default function ProductionDetail() {
             sub={raw.wastage > 0 ? `Wastage ${qty(raw.wastage, p.measure)} (${num(raw.wastagePct)}%)` : 'No wastage recorded'}
           />
           <KpiCard
-            label="Cost per piece"
+            label="1 piece production cost"
             value={cost.pieces > 0 ? money(cost.perPiece) : '—'}
             tone="text-indigo-700"
             sub={
               cost.pieces > 0
-                ? `${p.closedAt ? 'Final' : 'Estimate'} · Total ${money(cost.total)}`
+                ? `With waste ${money(cost.perPiece)} · Without waste ${money(cost.perPieceWithoutWastage)}`
                 : `BOM + Charges: ${money(cost.bomPerPiece + cost.chargesPerPiece)}/pc`
             }
           />
@@ -274,22 +274,6 @@ export default function ProductionDetail() {
               </Card>
               <RawMaterialCard p={p} onReturn={() => setReturnOpen(true)} className="h-full" />
             </div>
-            {p.sizeGroups && p.sizeGroups.length > 0 && (
-              <Card title="Configured size groups">
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-                  {p.sizeGroups.map((g) => (
-                    <div key={g.id} className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-sm">
-                      <div className="font-semibold text-slate-900">{g.label}</div>
-                      <div className="text-xs text-slate-500">{g.sizes.join(', ') || '—'}</div>
-                      <div className="mt-1 text-xs font-medium text-indigo-700">
-                        {g.fabricPerPiece > 0 ? `${num(g.fabricPerPiece)} ${p.measure}/pc` : 'Consumption not set'}
-                        {g.makingRate != null && g.makingRate > 0 ? ` · ${money(g.makingRate)}` : ''}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </Card>
-            )}
           </div>
         )}
 
@@ -569,14 +553,24 @@ function CostCard({ p }: { p: Production }) {
       <dl className="divide-y divide-slate-100 text-sm">
         <div className="flex items-baseline justify-between gap-3 py-2">
           <dt className="text-slate-600">
-            Fabric cost per piece
+            Fabric cost per piece (with wastage)
             <span className="block text-xs text-slate-400">
               ({num(c.issued)} issued{netCredit > 0 ? ` − ${num(netCredit)} reusable/returned` : ''}) = {qty(netQty, p.measure)} × {money(c.avgRate)} ={' '}
               <b>{money(c.fabric)}</b>
-              {c.wastage > 0 && ` · incl. scrap wastage ${qty(c.wastage, p.measure)} (${money(c.wastageCost)})`}
             </span>
           </dt>
           <dd className="font-semibold whitespace-nowrap text-slate-900">{c.pieces > 0 ? `${money(c.fabricPerPiece)}/pc` : money(c.fabric)}</dd>
+        </div>
+        <div className="flex items-baseline justify-between gap-3 py-2">
+          <dt className="text-slate-600">
+            Fabric cost per piece (without wastage)
+            <span className="block text-xs text-slate-400">
+              Excl. scrap wastage {qty(c.wastage, p.measure)} ({money(c.wastageCost)} · {money(c.wastagePerPiece)}/pc) = <b>{money(c.fabricWithoutWastage)}</b>
+            </span>
+          </dt>
+          <dd className="font-semibold whitespace-nowrap text-emerald-700">
+            {c.pieces > 0 ? `${money(c.fabricWithoutWastagePerPiece)}/pc` : money(c.fabricWithoutWastage)}
+          </dd>
         </div>
         <div className="flex items-baseline justify-between gap-3 py-2">
           <dt className="text-slate-600">
@@ -625,12 +619,21 @@ function CostCard({ p }: { p: Production }) {
       </dl>
 
       {c.pieces > 0 ? (
-        <div className="mt-2 flex items-center justify-between rounded-lg bg-indigo-50 p-3">
-          <div>
-            <span className="font-medium text-indigo-900">Total manufacturing cost per piece</span>
-            <span className="block text-xs text-indigo-900/70">Total Manufacturing Cost ÷ Good Finished Quantity</span>
+        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="flex items-center justify-between rounded-lg bg-indigo-50 p-3">
+            <div>
+              <span className="font-medium text-indigo-900">1 piece cost (with wastage)</span>
+              <span className="block text-xs text-indigo-900/70">Total {money(c.total)} ÷ {num(c.pieces)} pcs</span>
+            </div>
+            <span className="text-2xl font-bold text-indigo-950">{money(c.perPiece)}</span>
           </div>
-          <span className="text-2xl font-bold text-indigo-950">{money(c.perPiece)}</span>
+          <div className="flex items-center justify-between rounded-lg bg-emerald-50 p-3">
+            <div>
+              <span className="font-medium text-emerald-900">1 piece cost (without wastage)</span>
+              <span className="block text-xs text-emerald-900/70">Total {money(c.totalWithoutWastage)} ÷ {num(c.pieces)} pcs</span>
+            </div>
+            <span className="text-2xl font-bold text-emerald-900">{money(c.perPieceWithoutWastage)}</span>
+          </div>
         </div>
       ) : (
         <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2.5 text-sm font-medium text-slate-600">

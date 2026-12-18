@@ -104,12 +104,12 @@ export const SIZE_GROUP_TEMPLATES: { label: string; sizes: string[] }[] = [
 export type WorkTextKey = 'laySize' | 'layAvg' | 'layQty' | 'onePiece' | 'prodQty' | 'consumed' | 'wastage'
 
 export const WORK_FIELDS: { key: WorkTextKey; label: string; numeric: boolean; required?: boolean }[] = [
-  { key: 'laySize', label: 'Lay Marking Size', numeric: false },
-  { key: 'layAvg', label: 'Lay Marking AVG', numeric: true },
-  { key: 'layQty', label: 'Lay Marking QTY', numeric: true },
-  { key: 'onePiece', label: 'One Piece Production', numeric: true },
-  { key: 'prodQty', label: 'Production QTY', numeric: true, required: true },
-  { key: 'consumed', label: 'Production Consumed Fabric', numeric: true },
+  { key: 'laySize', label: 'Lay Marking Size (meters)', numeric: false },
+  { key: 'layAvg', label: 'Lay Marking Avg', numeric: true },
+  { key: 'layQty', label: 'Lay Marking Qty (no. of pieces)', numeric: true },
+  { key: 'onePiece', label: 'One Piece Avg', numeric: true },
+  { key: 'prodQty', label: 'Production Qty', numeric: true, required: true },
+  { key: 'consumed', label: 'Production Consumed Qty (raw qty)', numeric: true },
   { key: 'wastage', label: 'Production Wastage', numeric: true },
 ]
 

@@ -1,7 +1,7 @@
 import { Link, useNavigate } from 'react-router'
 import { CheckLine } from '../../components/shared'
-import { ActionBar, Button, DataList, EmptyState, PageTitle } from '../../components/ui'
-import { inwardDate, inwardFabricTotals, inwardUnit } from '../../data/derived'
+import { ActionBar, Button, DataList, EmptyState, PageTitle, useRun } from '../../components/ui'
+import { inwardDate, inwardFabricTotals, inwardUnit, pieceUsed } from '../../data/derived'
 import { fmtDate, qty } from '../../data/format'
 import { useData } from '../../data/store'
 import type { Inward } from '../../data/types'
@@ -18,10 +18,16 @@ const fabricNames = (i: Inward) => {
 }
 
 export default function InwardList() {
-  const { db } = useData()
+  const { db, deleteInward } = useData()
   const navigate = useNavigate()
+  const run = useRun()
   // fabric put back from productions is in Fabric Master (Stock), not in this list
   const inwards = db.inwards.filter((i) => i.kind !== 'balanceReturn')
+  const hasUsed = (i: Inward) => i.pieces.some((p) => pieceUsed(p) > 0.004 || Boolean(p.usedIn))
+  const handleDelete = (i: Inward) => {
+    if (!window.confirm(`Delete inward ${i.no} (${i.supplier})?`)) return
+    run(() => deleteInward(i.id), `Inward ${i.no} deleted`)
+  }
   const newBtn = (
     <Link to="/inward/new" className="flex-1 md:flex-none">
       <Button full>+ New Inward</Button>
@@ -74,6 +80,30 @@ export default function InwardList() {
               },
             },
             { label: 'Check', cell: (i) => <CheckLine total={total(i)} bill={i.billQty} measure={inwardUnit(i)} compact /> },
+            {
+              label: 'Actions',
+              className: 'text-right',
+              cell: (i) => (
+                <div className="flex justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                  <Button
+                    variant="secondary"
+                    className="!min-h-8 !px-2.5 text-xs"
+                    onClick={() => navigate(`/inward/${i.id}/edit`)}
+                  >
+                    Edit
+                  </Button>
+                  <Button
+                    variant="danger"
+                    disabled={hasUsed(i)}
+                    title={hasUsed(i) ? 'Used in production' : 'Delete inward'}
+                    className="!min-h-8 !px-2.5 text-xs"
+                    onClick={() => handleDelete(i)}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              ),
+            },
           ]}
           card={(i) => {
             const u = inwardUnit(i)
@@ -90,6 +120,23 @@ export default function InwardList() {
                 </div>
                 <div className="mt-2 text-sm text-slate-700">
                   {fabricNames(i)} · {pieceCount(i)} · <span className="font-semibold">{qty(total(i), u)}</span>
+                </div>
+                <div className="mt-2 flex gap-2 border-t border-slate-100 pt-2" onClick={(e) => e.stopPropagation()}>
+                  <Button
+                    variant="secondary"
+                    className="!min-h-9 flex-1 text-xs"
+                    onClick={() => navigate(`/inward/${i.id}/edit`)}
+                  >
+                    Edit
+                  </Button>
+                  <Button
+                    variant="danger"
+                    disabled={hasUsed(i)}
+                    className="!min-h-9 flex-1 text-xs"
+                    onClick={() => handleDelete(i)}
+                  >
+                    Delete
+                  </Button>
                 </div>
               </>
             )

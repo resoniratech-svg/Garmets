@@ -5,20 +5,19 @@ import {
   ChargesEditor,
   fromBomDraft,
   fromChargesDraft,
-  SizeGroupsEditor,
   toBomDraft,
   toChargesDraft,
   type BomDraft,
   type ChargesDraft,
 } from '../../components/Controls'
 import { BackLink, StatusBadge } from '../../components/shared'
-import { ActionBar, Button, Card, Combo, cx, EmptyState, Field, Input, NumInput, PageTitle, Segmented, useRun } from '../../components/ui'
+import { ActionBar, Button, Card, Combo, EmptyState, Field, Input, PageTitle, useRun } from '../../components/ui'
 import { uid } from '../../data/api'
-import { COLOURS, emptyCharges, emptyProcessCharges, PRODUCTS, SLEEVES, STYLE_STATUSES, UNITS } from '../../data/constants'
+import { emptyCharges, emptyProcessCharges, PRODUCTS, SLEEVES, STYLE_STATUSES } from '../../data/constants'
 import { bomPerPiece, CATEGORY_DEFAULT_PRODUCT, chargesPerPiece, currentCode, styleCategory, usesOfStyle, withUsed, type ProductCategory } from '../../data/derived'
 import { fmtDate, money, round2, toNum } from '../../data/format'
 import { useData } from '../../data/store'
-import type { ManufacturingMethod, Measure, ProcessChargeConfig, SizeGroup, UnitId } from '../../data/types'
+import type { ProcessChargeConfig } from '../../data/types'
 
 export default function StyleDetail() {
   const { id } = useParams()
@@ -42,19 +41,10 @@ export default function StyleDetail() {
     product: existing?.product ?? prefillProduct,
     sleeves: existing?.sleeves ?? '',
     fabric: existing?.fabric ?? prefillFabric,
-    colour: existing?.colour ?? '',
-    gsm: existing?.gsm ?? '',
-    width: existing?.width ?? '',
     pattern: existing?.pattern ?? '',
     status: existing?.status ?? 'Regular',
     boxMode: existing?.boxMode ?? '',
   }))
-  const [measure, setMeasure] = useState<Measure>(() => existing?.fabricPerPieceUnit ?? 'kg')
-  const [defaultMethod, setDefaultMethod] = useState<ManufacturingMethod>(() => existing?.defaultMethod ?? 'inHouse')
-  const [inHousePerPiece, setInHousePerPiece] = useState(() => (existing?.inHousePerPiece ?? existing?.fabricPerPiece ? String(existing?.inHousePerPiece ?? existing?.fabricPerPiece) : ''))
-  const [outsidePerPiece, setOutsidePerPiece] = useState(() => (existing?.outsidePerPiece ? String(existing.outsidePerPiece) : ''))
-  const [sizeGroups, setSizeGroups] = useState<SizeGroup[]>(() => existing?.sizeGroups ?? [])
-  const [applicableUnits, setApplicableUnits] = useState<UnitId[]>(() => existing?.applicableUnits ?? ['cutting', 'stitching', 'packing', 'dispatch'])
   const [bom, setBom] = useState<BomDraft[]>(() => toBomDraft(existing?.bom ?? []))
   const [charges, setCharges] = useState<ChargesDraft>(() => toChargesDraft(existing?.charges ?? emptyCharges()))
   const [processCharges, setProcessCharges] = useState<ProcessChargeConfig[]>(() =>
@@ -103,22 +93,22 @@ export default function StyleDetail() {
       window.scrollTo({ top: 0, behavior: 'smooth' })
       return
     }
-    if (bom.some((b) => !b.item.trim() && (toNum(b.qtyPerPiece) > 0 || toNum(b.rate) > 0))) {
+    if (bom.some((b) => !b.item.trim() && toNum(b.rate) > 0)) {
       setError('Every BOM row needs an item name')
       return
     }
-    const inHouseNum = toNum(inHousePerPiece)
-    const outsideNum = toNum(outsidePerPiece)
     const input = {
       ...f,
       styleNoRevised: '',
-      fabricPerPiece: (defaultMethod === 'outside' ? outsideNum : inHouseNum) || inHouseNum || outsideNum || undefined,
-      fabricPerPieceUnit: measure,
-      defaultMethod,
-      inHousePerPiece: inHouseNum > 0 ? inHouseNum : undefined,
-      outsidePerPiece: outsideNum > 0 ? outsideNum : undefined,
-      sizeGroups,
-      applicableUnits,
+      ...(existing?.colour ? { colour: existing.colour } : {}),
+      ...(existing?.gsm ? { gsm: existing.gsm } : {}),
+      ...(existing?.width ? { width: existing.width } : {}),
+      ...(existing?.fabricPerPiece ? { fabricPerPiece: existing.fabricPerPiece, fabricPerPieceUnit: existing.fabricPerPieceUnit } : {}),
+      ...(existing?.defaultMethod ? { defaultMethod: existing.defaultMethod } : {}),
+      ...(existing?.inHousePerPiece ? { inHousePerPiece: existing.inHousePerPiece } : {}),
+      ...(existing?.outsidePerPiece ? { outsidePerPiece: existing.outsidePerPiece } : {}),
+      ...(existing?.sizeGroups?.length ? { sizeGroups: existing.sizeGroups } : {}),
+      ...(existing?.applicableUnits?.length ? { applicableUnits: existing.applicableUnits } : {}),
       bom: fromBomDraft(bom),
       charges: fromChargesDraft(charges),
       processCharges,
@@ -183,87 +173,20 @@ export default function StyleDetail() {
           </div>
         </Card>
 
-        {/* 2. Fabric Specs, Method Consumption & Size Groups */}
-        <Card title="2. Fabric specs, consumption & size groups">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Field label="Colour">
-              <Combo value={f.colour} options={COLOURS} onValue={(v) => set('colour', v)} placeholder="e.g. Navy" />
-            </Field>
-            <Field label="GSM">
-              <Input value={f.gsm} onChange={(e) => set('gsm', e.target.value)} placeholder="e.g. 180" />
-            </Field>
-            <Field label="Fabric Width">
-              <Input value={f.width} onChange={(e) => set('width', e.target.value)} placeholder="e.g. 58&quot;" />
-            </Field>
-            <Field label="Fabric Unit">
-              <Segmented
-                value={measure}
-                onChange={setMeasure}
-                options={[
-                  { value: 'kg', label: 'Kgs' },
-                  { value: 'm', label: 'Meters' },
-                ]}
-              />
-            </Field>
-            <Field label="Default Method">
-              <Segmented
-                value={defaultMethod}
-                onChange={setDefaultMethod}
-                options={[
-                  { value: 'inHouse', label: 'In-house' },
-                  { value: 'outside', label: 'Outside' },
-                ]}
-              />
-            </Field>
-            <Field label={`In-house consumption (${measure}/pc)`}>
-              <NumInput value={inHousePerPiece} onValue={setInHousePerPiece} placeholder="e.g. 1.25" />
-            </Field>
-            <Field label={`Outside consumption (${measure}/pc)`}>
-              <NumInput value={outsidePerPiece} onValue={setOutsidePerPiece} placeholder="e.g. 1.60" />
-            </Field>
-          </div>
-
-          <div className="mt-5 border-t border-slate-100 pt-4">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Configurable Size Groups</p>
-            <SizeGroupsEditor value={sizeGroups} onChange={setSizeGroups} measure={measure} newId={uid} />
-          </div>
-
-          <div className="mt-5 border-t border-slate-100 pt-4">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Applicable Manufacturing Processes</p>
-            <div className="flex flex-wrap gap-2">
-              {UNITS.map((u) => {
-                const fixed = u.id === 'dispatch'
-                const on = fixed || applicableUnits.includes(u.id)
-                return (
-                  <button
-                    key={u.id}
-                    type="button"
-                    disabled={fixed}
-                    onClick={() =>
-                      setApplicableUnits((prev) => (prev.includes(u.id) ? prev.filter((x) => x !== u.id) : [...prev, u.id]))
-                    }
-                    className={cx(
-                      'rounded-full border px-3 py-1 text-xs font-semibold transition',
-                      on ? 'border-indigo-500 bg-indigo-50 text-indigo-800' : 'border-slate-200 bg-white text-slate-500 hover:border-slate-300',
-                    )}
-                  >
-                    {on ? '✓ ' : ''}
-                    {u.short}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        </Card>
-
-        {/* 3. Bill of Materials (standard, per piece) */}
-        <Card title="3. Bill of Materials (standard, per piece)">
+        {/* 2. Bill of Materials (standard, per piece) */}
+        <Card title="2. Bill of Materials (standard, per piece)">
           <BomPerPieceEditor value={bom} onChange={setBom} newId={uid} />
         </Card>
 
-        {/* 4. Charges (per piece / basis) */}
-        <Card title="4. Process charges" action={<span className="text-xs text-slate-500">Optional · per piece, kg, m, design or batch</span>}>
-          <ChargesEditor value={charges} onChange={setCharges} processCharges={processCharges} onProcessChange={setProcessCharges} measure={measure} />
+        {/* 3. Charges (per piece / basis) */}
+        <Card title="3. Charges (per piece)" action={<span className="text-xs text-slate-500">Optional · per piece, kg, m, design or batch</span>}>
+          <ChargesEditor
+            value={charges}
+            onChange={setCharges}
+            processCharges={processCharges}
+            onProcessChange={setProcessCharges}
+            measure={existing?.fabricPerPieceUnit ?? 'kg'}
+          />
         </Card>
 
         {/* Summary box (shown on existing style page) */}

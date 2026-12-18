@@ -11,7 +11,9 @@ import {
   jobWorkPending,
   nextIssueNo,
   pieceAvailable,
+  pieceUsed,
   piecesOf,
+  productionTakes,
   rawMaterial,
   sendOptions,
   stepOf,
@@ -73,7 +75,7 @@ export interface InwardInput {
   billUnit: Measure
   billQty: number
   fabrics: InwardFabric[]
-  pieces: { fabricId: string; type: PieceType; qty: number; parcelNo?: string; altQty?: number; altMeasure?: Measure; remarks?: string }[]
+  pieces: { id?: string; fabricId: string; type: PieceType; qty: number; parcelNo?: string; altQty?: number; altMeasure?: Measure; remarks?: string }[]
 }
 
 export function addInward(db: DB, input: InwardInput): Inward {
@@ -138,6 +140,101 @@ export function addInward(db: DB, input: InwardInput): Inward {
   db.inwards.unshift(inward)
   db.nextInward++
   return inward
+}
+
+export function updateInward(db: DB, id: string, input: InwardInput): Inward {
+  const existing = db.inwards.find((i) => i.id === id)
+  if (!existing) throw new Error('Inward not found')
+  if (!input.grd.trim()) throw new Error('Enter the Goods Received Date')
+  if (!input.no.trim()) throw new Error('Enter the Inward No')
+  if (!input.supplier.trim()) throw new Error('Enter the supplier')
+  if (!(input.billQty > 0)) throw new Error('Enter the bill quantity')
+
+  const curUnit = inwardUnit(existing)
+  const anyUsed = existing.pieces.some((p) => pieceUsed(p) > 0.004 || Boolean(p.usedIn))
+  if (anyUsed && input.billUnit !== curUnit) {
+    throw new Error('Cannot change unit because pieces from this inward are already used in production.')
+  }
+
+  const fabrics = input.fabrics
+    .map((f) => ({
+      id: f.id || uid(),
+      name: f.name.trim(),
+      price: round2(f.price || 0),
+      ...(f.colour?.trim() ? { colour: f.colour.trim() } : {}),
+      ...(f.gsm?.trim() ? { gsm: f.gsm.trim() } : {}),
+      ...(f.width?.trim() ? { width: f.width.trim() } : {}),
+    }))
+    .filter((f) => f.name)
+  if (fabrics.length === 0) throw new Error('Add at least one fabric')
+  if (input.pieces.length === 0) throw new Error('Add at least one piece')
+
+  const prevById = new Map(existing.pieces.map((p) => [p.id, p]))
+  const keptIds = new Set(input.pieces.map((p) => p.id).filter(Boolean))
+  for (const prev of existing.pieces) {
+    if ((pieceUsed(prev) > 0.004 || prev.usedIn) && !keptIds.has(prev.id)) {
+      throw new Error(`Cannot remove piece #${prev.sno} because it is already used in production.`)
+    }
+  }
+
+  const pieces = input.pieces.map((p, i) => {
+    const fab = fabrics.find((f) => f.id === p.fabricId)
+    if (!fab) throw new Error(`Piece ${i + 1} needs a Particular (fabric)`)
+    if (!(p.qty > 0)) throw new Error(`Piece ${i + 1} needs a quantity`)
+    const prev = p.id ? prevById.get(p.id) : undefined
+    const used = prev ? pieceUsed(prev) : 0
+    if (prev && round2(p.qty) < used - 0.004) {
+      throw new Error(`Piece #${prev.sno} already used ${num(used)} ${curUnit} in production; quantity cannot be less.`)
+    }
+    return {
+      id: prev?.id ?? p.id ?? uid(),
+      sno: i + 1,
+      fabricId: fab.id,
+      type: p.type,
+      qty: round2(p.qty),
+      usedQty: prev?.usedQty ?? 0,
+      ...(prev?.usedIn ? { usedIn: prev.usedIn } : {}),
+      rate: fab.price,
+      ...(p.parcelNo?.trim() ? { parcelNo: p.parcelNo.trim() } : {}),
+      ...(p.altQty && p.altQty > 0 ? { altQty: round2(p.altQty), altMeasure: p.altMeasure ?? (input.billUnit === 'kg' ? 'm' : 'kg') } : {}),
+      ...(p.remarks?.trim() ? { remarks: p.remarks.trim() } : {}),
+    }
+  })
+
+  Object.assign(existing, {
+    no: input.no.trim(),
+    grd: input.grd,
+    date: input.grd,
+    supplier: input.supplier.trim(),
+    supplierLocation: input.supplierLocation.trim() || undefined,
+    transport: input.transport.trim() || undefined,
+    lrNo: input.lrNo.trim() || undefined,
+    lot: input.lot && input.lot > 0 ? Math.round(input.lot) : undefined,
+    billNo: input.billNo.trim(),
+    billDate: input.billDate,
+    billAmount: round2(input.billAmount || 0),
+    billUnit: input.billUnit,
+    billQty: round2(input.billQty),
+    fabrics,
+    pieces,
+    fabric: fabrics.map((f) => f.name).join(', '),
+    measure: input.billUnit,
+    rate: fabrics[0].price,
+  })
+  return existing
+}
+
+export function deleteInward(db: DB, id: string) {
+  const existing = db.inwards.find((i) => i.id === id)
+  if (!existing) throw new Error('Inward not found')
+  const pieceIds = new Set(existing.pieces.map((p) => p.id))
+  const usedInProd =
+    existing.pieces.some((p) => pieceUsed(p) > 0.004 || Boolean(p.usedIn)) ||
+    db.productions.some((pr) => productionTakes(db, pr).some((t) => t.inwardId === existing.id || pieceIds.has(t.pieceId)))
+  if (usedInProd) {
+    throw new Error('Cannot delete: fabric from this inward has already been used in production.')
+  }
+  db.inwards = db.inwards.filter((i) => i.id !== id)
 }
 
 export interface ProductionInput {

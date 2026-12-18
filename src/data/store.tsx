@@ -182,6 +182,8 @@ interface DataContext {
   resetDemo: () => void
   clearAll: () => void
   addInward: (input: api.InwardInput) => ReturnType<typeof api.addInward>
+  updateInward: (id: string, input: api.InwardInput) => ReturnType<typeof api.updateInward>
+  deleteInward: (id: string) => void
   createProduction: (input: api.ProductionInput) => ReturnType<typeof api.createProduction>
   sendToUnit: (productionId: string, unit: UnitId, send?: api.SendInput) => void
   receive: (productionId: string, unit: UnitId) => void
@@ -250,6 +252,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
         )
       },
       addInward: (input) => mutate((d) => api.addInward(d, input)),
+      updateInward: (id, input) => mutate((d) => api.updateInward(d, id, input)),
+      deleteInward: (id) => {
+        mutate((d) => api.deleteInward(d, id))
+      },
       createProduction: (input) => mutate((d) => api.createProduction(d, input)),
       sendToUnit: (id, unit, send) => mutate((d) => api.sendToUnit(d, id, unit, send)),
       receive: (id, unit) => mutate((d) => api.receive(d, id, unit)),

@@ -843,7 +843,7 @@ export const sumOf = (rec: Record<string, number>) => round2(Object.values(rec).
 
 /* ================= E. Production Costing ================= */
 
-/** Pieces made: Packing's Production QTY, else Cutting's confirmed Production QTY, else last confirmed stage. Null if none confirmed yet. */
+/** Pieces made: Packing's Production QTY, else Cutting's confirmed/submitted Production QTY, else last confirmed stage. Null if no Cutting/Packing data yet. */
 export function knownPieces(p: Production): { qty: number; source: 'packing' | 'cutting' | 'other' } | null {
   const pack = stepOf(p, 'packing')
   if (pack?.status === 'confirmed' && pack.form) return { qty: toNum(pack.form.prodQty), source: 'packing' }
@@ -851,6 +851,9 @@ export function knownPieces(p: Production): { qty: number; source: 'packing' | '
   if (cut?.status === 'confirmed' && cut.form) return { qty: toNum(cut.form.prodQty), source: 'cutting' }
   const last = lastConfirmedQty(p)
   if (last != null) return { qty: last, source: 'other' }
+  if (cut?.status === 'submitted' && cut.form && toNum(cut.form.prodQty) > 0) {
+    return { qty: toNum(cut.form.prodQty), source: 'cutting' }
+  }
   return null
 }
 
@@ -949,8 +952,12 @@ export interface CostBreakdown {
   /** (taken qty − returned/reusable credit) × average rate */
   fabric: number
   fabricPerPiece: number
+  /** fabric cost excluding scrap wastage */
+  fabricWithoutWastage: number
+  fabricWithoutWastagePerPiece: number
   /** wastage × average rate (shown as information inside fabric cost) */
   wastageCost: number
+  wastagePerPiece: number
   bomPerPiece: number
   chargesPerPiece: number
   bomTotal: number
@@ -959,19 +966,32 @@ export interface CostBreakdown {
   pieces: number
   piecesSource: 'packing' | 'cutting' | 'other' | null
   perPiece: number
+  perPieceWithoutWastage: number
   total: number
+  totalWithoutWastage: number
 }
 
 export function costBreakdown(db: DB, p: Production): CostBreakdown {
   const rows = piecesOf(db, p)
   const t = totals(rows.map((r) => ({ qty: r.takenQty, rate: r.rate })))
   const returned = fabricReturned(p)
-  const reusableLeftover = fabricReusableLeftover(p)
-  const wastage = fabricWastage(p)
+  const cut = stepOf(p, 'cutting')
+  const cutPending = cut?.status === 'submitted' && cut.form ? cut.form : undefined
+  const cutPendingHasScrap = cutPending && cutPending.scrapWastage != null && cutPending.scrapWastage !== ''
+  const cutPendingWastage = cutPending ? toNum(cutPendingHasScrap ? cutPending.scrapWastage! : cutPending.wastage) : 0
+  const cutPendingReusable = cutPending ? toNum(cutPending.reusableLeftover ?? '') : 0
+
+  const reusableLeftover = round2(fabricReusableLeftover(p) + cutPendingReusable)
+  const wastage = round2(fabricWastage(p) + cutPendingWastage)
   const wastagePct = t.qty > 0 ? round2((wastage / t.qty) * 100) : 0
-  const reusableCredit = hasSeparateCuttingBreakdown(p) ? Math.max(returned, reusableLeftover) : returned
+  const pendingSeparate = Boolean(
+    cutPending && ((cutPending.reusableLeftover != null && cutPending.reusableLeftover !== '') || cutPendingHasScrap),
+  )
+  const reusableCredit =
+    hasSeparateCuttingBreakdown(p) || pendingSeparate ? Math.max(returned, reusableLeftover) : returned
   const fabric = round2(Math.max(0, t.qty - reusableCredit) * t.avg)
   const wastageCost = round2(wastage * t.avg)
+  const fabricWithoutWastage = round2(Math.max(0, fabric - wastageCost))
   const bomPc = bomPerPiece(p.bom)
   const kp = knownPieces(p)
   const pieces = kp?.qty ?? 0
@@ -980,8 +1000,12 @@ export function costBreakdown(db: DB, p: Production): CostBreakdown {
   const chargesTotal = pieces > 0 ? proc.total : 0
   const chargesPc = proc.perPiece
   const fabricPerPiece = pieces > 0 ? round2(fabric / pieces) : 0
+  const fabricWithoutWastagePerPiece = pieces > 0 ? round2(fabricWithoutWastage / pieces) : 0
+  const wastagePerPiece = pieces > 0 ? round2(wastageCost / pieces) : 0
   const total = pieces > 0 ? round2(fabric + bomTotal + chargesTotal) : 0
+  const totalWithoutWastage = pieces > 0 ? round2(fabricWithoutWastage + bomTotal + chargesTotal) : 0
   const perPiece = pieces > 0 ? round2(total / pieces) : 0
+  const perPieceWithoutWastage = pieces > 0 ? round2(totalWithoutWastage / pieces) : 0
   return {
     avgRate: t.avg,
     issued: t.qty,
@@ -991,7 +1015,10 @@ export function costBreakdown(db: DB, p: Production): CostBreakdown {
     wastagePct,
     fabric,
     fabricPerPiece,
+    fabricWithoutWastage,
+    fabricWithoutWastagePerPiece,
     wastageCost,
+    wastagePerPiece,
     bomPerPiece: bomPc,
     chargesPerPiece: chargesPc,
     bomTotal,
@@ -1000,6 +1027,8 @@ export function costBreakdown(db: DB, p: Production): CostBreakdown {
     pieces,
     piecesSource: kp?.source ?? null,
     perPiece,
+    perPieceWithoutWastage,
     total,
+    totalWithoutWastage,
   }
 }

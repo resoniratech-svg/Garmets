@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { productionTypeInfo, UNIT_IDS, unitInfo } from '../data/constants'
-import { currentIssueNo, currentStep, defaultIssuedQty, editableUnits, fabricWastage, fabricIssued, isJobWork, jobWorkerNames, jobWorkPending, neverSent, nextIssueNo, productionTypeOf, sendOptions, stepOf } from '../data/derived'
-import { fmtDate, num, qty, round2, toNum } from '../data/format'
+import { costBreakdown, currentIssueNo, currentStep, defaultIssuedQty, editableUnits, fabricWastage, fabricIssued, isJobWork, jobWorkerNames, jobWorkPending, neverSent, nextIssueNo, productionTypeOf, sendOptions, stepOf } from '../data/derived'
+import { fmtDate, money, num, qty, round2, toNum } from '../data/format'
 import { useData } from '../data/store'
 import type { DoneBy, UnitId } from '../data/types'
 import { JobWorkerTag, StageExtras } from './Controls'
@@ -30,6 +30,7 @@ export function CheckModal({ productionId, onClose }: { productionId: string | n
 
   const u = unitInfo(step.unit)
   const pending = isJobWork(step) ? jobWorkPending(step).pending : 0
+  const cuttingCost = step.unit === 'cutting' ? costBreakdown(db, p) : null
   const doConfirm = () => {
     if (pending > 0 && !reason.trim()) {
       setError(`Write why you confirm with ${num(pending)} pcs pending`)
@@ -89,6 +90,43 @@ export function CheckModal({ productionId, onClose }: { productionId: string | n
       </div>
       <WorkFormView form={step.form} />
       <StageExtras step={step} />
+      {cuttingCost && cuttingCost.pieces > 0 && (
+        <div className="mt-4 rounded-xl border border-indigo-200 bg-indigo-50 p-3.5">
+          <div className="text-xs font-semibold uppercase tracking-wide text-indigo-800">
+            One Piece Production Cost ({num(cuttingCost.pieces)} cut pcs)
+          </div>
+          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="rounded-lg bg-white px-3 py-2 shadow-sm">
+              <span className="block text-xs text-slate-500">With wastage</span>
+              <span className="text-xl font-bold text-indigo-700">{money(cuttingCost.perPiece)}/pc</span>
+              <span className="block text-[11px] text-slate-500">Total {money(cuttingCost.total)}</span>
+            </div>
+            <div className="rounded-lg bg-white px-3 py-2 shadow-sm">
+              <span className="block text-xs text-slate-500">Without wastage</span>
+              <span className="text-xl font-bold text-emerald-700">{money(cuttingCost.perPieceWithoutWastage)}/pc</span>
+              <span className="block text-[11px] text-slate-500">Total {money(cuttingCost.totalWithoutWastage)}</span>
+            </div>
+          </div>
+          <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-indigo-200/70 pt-2 text-xs text-indigo-900 sm:grid-cols-4">
+            <div>
+              <span className="block text-indigo-700/80">Fabric / pc</span>
+              <b>{money(cuttingCost.fabricPerPiece)}</b>
+            </div>
+            <div>
+              <span className="block text-indigo-700/80">Wastage / pc</span>
+              <b className="text-red-700">{money(cuttingCost.wastagePerPiece)}</b>
+            </div>
+            <div>
+              <span className="block text-indigo-700/80">BOM / pc</span>
+              <b>{money(cuttingCost.bomPerPiece)}</b>
+            </div>
+            <div>
+              <span className="block text-indigo-700/80">Charges / pc</span>
+              <b>{money(cuttingCost.chargesPerPiece)}</b>
+            </div>
+          </div>
+        </div>
+      )}
       {pending > 0 && mode === 'view' && (
         <div className="mt-4">
           <Field label={`${num(pending)} pcs still pending – reason to confirm anyway`} required error={error}>

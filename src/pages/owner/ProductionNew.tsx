@@ -5,7 +5,6 @@ import {
   ChargesEditor,
   fromBomDraft,
   fromChargesDraft,
-  SizeGroupsEditor,
   toBomDraft,
   toChargesDraft,
   type BomDraft,
@@ -36,7 +35,7 @@ import {
 } from '../../data/derived'
 import { fmtDate, measureName, money, num, qty, round2, toNum } from '../../data/format'
 import { useData } from '../../data/store'
-import type { Inward, ManufacturingMethod, Measure, Piece, ProcessChargeConfig, ProductionType, SizeGroup, StyleDetails, UnitId } from '../../data/types'
+import type { Inward, ManufacturingMethod, Measure, Piece, PieceType, ProcessChargeConfig, ProductionType, StyleDetails, UnitId } from '../../data/types'
 
 const STEPS = ['Fabric', 'Quantity', 'Style', 'BOM & Charges', 'Job Card']
 
@@ -49,22 +48,12 @@ function StepBar({ step, onGo }: { step: number; onGo: (i: number) => void }) {
         <li key={s}>
           <button
             type="button"
+            disabled={i >= step}
             onClick={() => onGo(i)}
-            aria-current={i === step ? 'step' : undefined}
-            className="group flex min-h-11 w-full cursor-pointer flex-col items-start justify-center gap-1 text-left"
+            className="flex min-h-11 w-full flex-col items-start justify-center gap-1 text-left disabled:cursor-default"
           >
-            <span
-              className={cx(
-                'h-1.5 w-full rounded-full transition',
-                i === step ? 'bg-indigo-600' : i < step ? 'bg-indigo-400 group-hover:bg-indigo-500' : 'bg-slate-200 group-hover:bg-indigo-200',
-              )}
-            />
-            <span
-              className={cx(
-                'text-[11px] leading-tight font-semibold transition sm:text-sm',
-                i === step ? 'text-indigo-700' : i < step ? 'text-slate-700 group-hover:text-indigo-700' : 'text-slate-500 group-hover:text-indigo-700',
-              )}
-            >
+            <span className={cx('h-1.5 w-full rounded-full', i <= step ? 'bg-indigo-600' : 'bg-slate-200')} />
+            <span className={cx('text-[11px] leading-tight font-semibold sm:text-sm', i === step ? 'text-indigo-700' : i < step ? 'text-slate-700' : 'text-slate-400')}>
               {i + 1} {s}
             </span>
           </button>
@@ -89,6 +78,7 @@ export default function ProductionNew() {
   })
   const [measure, setMeasure] = useState<Measure>(() => productionTypeInfo(productionType).defaultMeasure)
   const [fabricPick, setFabricPick] = useState<string | null>(null)
+  const [pieceType, setPieceType] = useState<PieceType>('Lump')
   const [takeTarget, setTakeTarget] = useState('')
   const [takeMap, setTakeMap] = useState<Record<string, string>>({})
   const [styleSearch, setStyleSearch] = useState('')
@@ -105,7 +95,6 @@ export default function ProductionNew() {
   })
   const [fabricTouched, setFabricTouched] = useState(false)
   const [manufacturingMethod, setManufacturingMethod] = useState<ManufacturingMethod>('inHouse')
-  const [sizeGroups, setSizeGroups] = useState<SizeGroup[]>([])
   const [bom, setBom] = useState<BomDraft[]>([])
   const [charges, setCharges] = useState<ChargesDraft>(() => toChargesDraft(emptyCharges()))
   const [processCharges, setProcessCharges] = useState<ProcessChargeConfig[]>(() => emptyProcessCharges())
@@ -152,7 +141,7 @@ export default function ProductionNew() {
   const selectedFabric = fabrics.find((f) => f.name.toLowerCase() === fabric?.toLowerCase()) ?? null
 
   // Available pieces of the chosen fabric, grouped by inward, oldest inward first then Sl No
-  const groups = useMemo(() => {
+  const allGroups = useMemo(() => {
     if (!fabric) return []
     const out: { inward: Inward; pieces: { piece: Piece; avail: number; used: number; rate: number }[] }[] = []
     const sortedInwards = [...db.inwards].sort(
@@ -173,6 +162,37 @@ export default function ProductionNew() {
     }
     return out
   }, [db.inwards, measure, fabric])
+
+  const pieceTypeStats = useMemo(() => {
+    const lump = { count: 0, qty: 0 }
+    const roll = { count: 0, qty: 0 }
+    for (const g of allGroups) {
+      for (const x of g.pieces) {
+        const bucket = x.piece.type === 'Roll' ? roll : lump
+        bucket.count += 1
+        bucket.qty = round2(bucket.qty + x.avail)
+      }
+    }
+    return { Lump: lump, Roll: roll }
+  }, [allGroups])
+
+  const activePieceType: PieceType =
+    pieceTypeStats[pieceType].count > 0
+      ? pieceType
+      : pieceTypeStats.Lump.count > 0
+        ? 'Lump'
+        : pieceTypeStats.Roll.count > 0
+          ? 'Roll'
+          : pieceType
+
+  // Only Lumps or only Rolls can be selected in a single production
+  const groups = useMemo(
+    () =>
+      allGroups
+        .map((g) => ({ ...g, pieces: g.pieces.filter((x) => x.piece.type === activePieceType) }))
+        .filter((g) => g.pieces.length > 0),
+    [allGroups, activePieceType],
+  )
 
   // Flat list of pieces in FIFO order for autoTake
   const fifoPieces = useMemo(
@@ -208,12 +228,7 @@ export default function ProductionNew() {
   const u = measure === 'kg' ? 'kg' : 'm'
   const bomPc = bomPerPiece(fromBomDraft(bom))
   const pickedStyle = db.styles.find((x) => x.id === style.masterId)
-  const groupAvgCons =
-    sizeGroups.length > 0 && sizeGroups.some((g) => g.fabricPerPiece > 0)
-      ? sizeGroups.filter((g) => g.fabricPerPiece > 0).reduce((s, g) => s + g.fabricPerPiece, 0) /
-        sizeGroups.filter((g) => g.fabricPerPiece > 0).length
-      : 0
-  const estConsumption = groupAvgCons > 0 ? groupAvgCons : styleConsumptionForMethod(pickedStyle, manufacturingMethod)
+  const estConsumption = styleConsumptionForMethod(pickedStyle, manufacturingMethod)
   const estPieces = estimatePieces(t.qty, estConsumption)
   const chargesPc = processChargesSummary({ charges: fromChargesDraft(charges), processCharges, measure }, estPieces, t.qty).perPiece
 
@@ -303,7 +318,6 @@ export default function ProductionNew() {
       gsm: st.gsm || s.gsm,
       width: st.width || s.width,
     }))
-    setSizeGroups(st.sizeGroups ? st.sizeGroups.map((g) => ({ ...g, id: uid() })) : [])
     if (st.applicableUnits?.length) setUnits(st.applicableUnits)
     // Copy BOM & Charges from the style for this production only
     setBom(toBomDraft(st.bom ?? []).map((b) => ({ ...b, id: uid() })))
@@ -340,6 +354,9 @@ export default function ProductionNew() {
     }
     if (step === 1) {
       if (selected.length === 0) return setErrors({ pieces: 'Enter a quantity to take or select at least one piece' })
+      if (new Set(selected.map((s) => s.piece.type)).size > 1) {
+        return setErrors({ pieces: 'Select either Lumps or Rolls in a single production, not both' })
+      }
       const over = selected.find((s) => s.takeQty > s.avail + 0.004)
       if (over) return setErrors({ pieces: `Can’t take more than ${qty(over.avail, measure)} from piece #${over.piece.sno}` })
       if (!fabricTouched && !style.fabric.trim()) setStyle((s) => ({ ...s, fabric: fabric ?? '' }))
@@ -349,7 +366,7 @@ export default function ProductionNew() {
       if (!style.styleName.trim()) e.styleName = 'Enter the style name'
       if (Object.keys(e).length) return setErrors(e)
     }
-    if (step === 3 && bom.some((b) => !b.item.trim() && (toNum(b.qtyPerPiece) > 0 || toNum(b.rate) > 0))) {
+    if (step === 3 && bom.some((b) => !b.item.trim() && toNum(b.rate) > 0)) {
       return setErrors({ bom: 'Every BOM row needs an item name' })
     }
     if (step === 3) {
@@ -366,47 +383,6 @@ export default function ProductionNew() {
   }
 
   const save = () => {
-    if (!fabric) {
-      setErrors({ fabric: 'Choose a fabric' })
-      setStep(0)
-      window.scrollTo({ top: 0 })
-      return
-    }
-    if (selected.length === 0) {
-      setErrors({ pieces: 'Enter a quantity to take or select at least one piece' })
-      setStep(1)
-      window.scrollTo({ top: 0 })
-      return
-    }
-    const over = selected.find((s) => s.takeQty > s.avail + 0.004)
-    if (over) {
-      setErrors({ pieces: `Can’t take more than ${qty(over.avail, measure)} from piece #${over.piece.sno}` })
-      setStep(1)
-      window.scrollTo({ top: 0 })
-      return
-    }
-    if (!style.styleName.trim()) {
-      setErrors({ styleName: 'Enter the style name' })
-      setStep(2)
-      window.scrollTo({ top: 0 })
-      return
-    }
-    if (bom.some((b) => !b.item.trim() && (toNum(b.qtyPerPiece) > 0 || toNum(b.rate) > 0))) {
-      setErrors({ bom: 'Every BOM row needs an item name' })
-      setStep(3)
-      window.scrollTo({ top: 0 })
-      return
-    }
-    const badCharge = processCharges.find(
-      (pc) => pc.enabled && pc.rate > 0 && ((pc.basis === 'per_kg' && measure !== 'kg') || (pc.basis === 'per_m' && measure !== 'm')),
-    )
-    if (badCharge) {
-      setErrors({ charges: `Cannot mix ${badCharge.basis === 'per_kg' ? 'Per KG' : 'Per Meter'} charge with a ${measureName(measure)} production.` })
-      setStep(3)
-      window.scrollTo({ top: 0 })
-      return
-    }
-
     let made: { id: string; no: string; miId: string } | null = null
     const ok = run(() => {
       const p = createProduction({
@@ -414,7 +390,6 @@ export default function ProductionNew() {
         productionType,
         manufacturingMethod,
         colour: style.colour?.trim(),
-        sizeGroups,
         measure,
         takes: selected.map((s) => ({ inwardId: s.inward.id, pieceId: s.piece.id, qty: s.takeQty })),
         style: { ...style, styleName: style.styleName.trim(), styleId: style.styleId.trim() },
@@ -467,12 +442,8 @@ export default function ProductionNew() {
       <StepBar
         step={step}
         onGo={(i) => {
-          if (i === 2 && !fabricTouched && !style.fabric.trim() && fabric) {
-            setStyle((s) => ({ ...s, fabric }))
-          }
           setErrors({})
           setStep(i)
-          window.scrollTo({ top: 0 })
         }}
       />
 
@@ -589,14 +560,49 @@ export default function ProductionNew() {
             title={`Choose quantity${fabric ? ` · ${fabric}` : ''}`}
             action={selectedFabric && <Badge tone="green">{qty(selectedFabric.qty, measure)} left</Badge>}
           >
+            <div className="mb-4">
+              <p className="mb-1.5 text-sm font-medium text-slate-700">Select Lumps or Rolls</p>
+              <div className="inline-flex w-full rounded-lg border border-slate-300 bg-slate-50 p-1 sm:w-auto" role="radiogroup" aria-label="Select Lumps or Rolls">
+                {(['Lump', 'Roll'] as const).map((pt) => {
+                  const st = pieceTypeStats[pt]
+                  const on = activePieceType === pt
+                  const empty = st.count === 0
+                  return (
+                    <button
+                      key={pt}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      disabled={empty}
+                      onClick={() => {
+                        if (on || empty) return
+                        setPieceType(pt)
+                        setTakeTarget('')
+                        setTakeMap({})
+                        setErrors((e) => ({ ...e, pieces: '' }))
+                      }}
+                      className={cx(
+                        'min-h-10 flex-1 rounded-md px-3.5 text-sm font-semibold whitespace-nowrap transition sm:flex-initial',
+                        on ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-700 hover:bg-white',
+                        empty && 'cursor-not-allowed opacity-40 hover:bg-transparent',
+                      )}
+                    >
+                      {pt === 'Lump' ? 'Lumps' : 'Rolls'} ({st.count} · {qty(st.qty, measure)})
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
             <div className="mb-4 flex flex-wrap items-end gap-4">
               <Field label={`Quantity to take (${u})`} className="min-w-44 flex-1 sm:max-w-xs">
                 <NumInput value={takeTarget} onValue={applyTakeTarget} placeholder="e.g. 250" />
               </Field>
               {selectedFabric && (
                 <p className="pb-2 text-xs text-slate-500">
-                  Oldest inward first · {selectedFabric.pieces} piece{selectedFabric.pieces === 1 ? '' : 's'} across {selectedFabric.inwards} inward
-                  {selectedFabric.inwards === 1 ? '' : 's'}
+                  Oldest inward first · {pieceTypeStats[activePieceType].count} {activePieceType.toLowerCase()}
+                  {pieceTypeStats[activePieceType].count === 1 ? '' : 's'} across {groups.length} inward
+                  {groups.length === 1 ? '' : 's'}
                 </p>
               )}
             </div>
@@ -850,13 +856,6 @@ export default function ProductionNew() {
                 </Field>
               ))}
             </div>
-          </Card>
-
-          <Card title="Size groups & consumption">
-            <p className="mb-3 text-sm text-slate-500">
-              Configure size groups for this production (e.g. 20/22/24, 26/28/30, S/M/L/XL, 2XL–5XL).
-            </p>
-            <SizeGroupsEditor value={sizeGroups} onChange={setSizeGroups} measure={measure} newId={uid} />
           </Card>
         </div>
       )}

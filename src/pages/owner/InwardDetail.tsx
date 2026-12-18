@@ -1,13 +1,15 @@
-import { Link, useParams } from 'react-router'
+import { Link, useNavigate, useParams } from 'react-router'
 import { BackLink, CheckLine } from '../../components/shared'
-import { Badge, Card, EmptyState, Info, PageTitle } from '../../components/ui'
-import { inwardDate, inwardFabricOfPiece, inwardFabricTotals, inwardUnit, pieceAvailable, pieceStatus, productionTakes } from '../../data/derived'
+import { Badge, Button, Card, EmptyState, Info, PageTitle, useRun } from '../../components/ui'
+import { inwardDate, inwardFabricOfPiece, inwardFabricTotals, inwardUnit, pieceAvailable, pieceStatus, pieceUsed, productionTakes } from '../../data/derived'
 import { fmtDate, money, num, qty, round2 } from '../../data/format'
 import { useData } from '../../data/store'
 
 export default function InwardDetail() {
   const { id } = useParams()
-  const { db } = useData()
+  const { db, deleteInward } = useData()
+  const navigate = useNavigate()
+  const run = useRun()
   const inw = db.inwards.find((i) => i.id === id)
   if (!inw)
     return (
@@ -21,6 +23,13 @@ export default function InwardDetail() {
   const u = measure === 'kg' ? 'kg' : 'm'
   const summary = inwardFabricTotals(inw)
   const valueDiff = round2(summary.totalValue - (inw.billAmount || 0))
+  const usedInProd = inw.pieces.some((p) => pieceUsed(p) > 0.004 || Boolean(p.usedIn))
+  const handleDelete = () => {
+    if (!window.confirm(`Delete inward ${inw.no} (${inw.supplier})?`)) return
+    if (run(() => deleteInward(inw.id), `Inward ${inw.no} deleted`)) {
+      navigate('/inward')
+    }
+  }
 
   // Map each pieceId -> productions that took from it
   const pieceUsages = (pieceId: string, legacyUsedIn?: string) => {
@@ -45,19 +54,39 @@ export default function InwardDetail() {
         title={inw.no}
         sub={`${inw.supplier} · GRD ${fmtDate(inwardDate(inw))}`}
         action={
-          <Link
-            to={`/inward/${inw.id}/packing-slip`}
-            className="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            🖨 Packing Slip
-          </Link>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              to={`/inward/${inw.id}/edit`}
+              className="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Edit
+            </Link>
+            <Button size="md" variant="danger" disabled={usedInProd} onClick={handleDelete}>
+              Delete
+            </Button>
+            <Link
+              to={`/inward/${inw.id}/packing-slip`}
+              className="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              🖨 Packing Slip
+            </Link>
+          </div>
         }
       />
 
-      <div className="mb-4 md:hidden">
+      <div className="mb-4 flex flex-wrap gap-2 md:hidden">
+        <Link
+          to={`/inward/${inw.id}/edit`}
+          className="inline-flex min-h-11 flex-1 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+        >
+          Edit
+        </Link>
+        <Button size="md" variant="danger" disabled={usedInProd} className="flex-1" onClick={handleDelete}>
+          Delete
+        </Button>
         <Link
           to={`/inward/${inw.id}/packing-slip`}
-          className="inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+          className="inline-flex min-h-11 flex-1 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
         >
           🖨 Packing Slip
         </Link>

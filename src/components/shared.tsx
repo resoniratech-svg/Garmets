@@ -45,7 +45,9 @@ export function WorkFormView({ form }: { form?: WorkForm }) {
   const avgPc = consumed > 0 && pcs > 0 ? Math.round((consumed / pcs) * 1000) / 1000 : 0
   const extraRows: [string, string][] = []
   if (form?.reusableLeftover?.trim()) extraRows.push(['Reusable Leftover Fabric', form.reusableLeftover])
-  if (form?.scrapWastage?.trim()) extraRows.push(['Scrap Wastage', form.scrapWastage])
+  if (form?.scrapWastage?.trim() && form.scrapWastage.trim() !== form.wastage?.trim()) {
+    extraRows.push(['Scrap Wastage', form.scrapWastage])
+  }
   if (avgPc > 0) extraRows.push(['Avg Consumption / piece', String(avgPc)])
   if (form?.receivedQty?.trim()) extraRows.push(['Received QTY', form.receivedQty])
   if (form?.rejectedQty?.trim()) extraRows.push(['Rejected QTY', form.rejectedQty])

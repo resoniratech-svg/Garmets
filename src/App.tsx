@@ -53,6 +53,7 @@ function AppRoutes() {
             <Route path="/home" element={<Home />} />
             <Route path="/inward" element={<InwardList />} />
             <Route path="/inward/new" element={<InwardNew />} />
+            <Route path="/inward/:id/edit" element={<InwardNew />} />
             <Route path="/inward/:id" element={<InwardDetail />} />
             <Route path="/product-master" element={<Styles />} />
             <Route path="/product-master/category/:category" element={<Styles />} />

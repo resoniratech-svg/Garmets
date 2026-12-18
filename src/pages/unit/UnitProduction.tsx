@@ -4,13 +4,12 @@ import { draftFromGrid, emptyGrid, gridFromDraft, JobWorkerTag, JobWorkLine, Pac
 import { BomList } from '../../components/ProductionParts'
 import { BackLink, ProductionTypeTag, WorkFormView } from '../../components/shared'
 import { ActionBar, Badge, Button, Card, cx, EmptyState, Field, Info, Input, NumInput, UnitTag, useRun, useToast } from '../../components/ui'
-import { uid } from '../../data/api'
 import { EMPTY_FORM, WORK_FIELDS } from '../../data/constants'
 import { cuttingSizes, defaultIssuedQty, gridTotal, isJobWork, jobWorkPending, piecesOf, stepOf } from '../../data/derived'
 import { loadDraft, loadGridDraft, saveDraft, saveGridDraft } from '../../data/drafts'
 import { fmtDate, num, qty, round2, todayISO, toNum } from '../../data/format'
 import { useData } from '../../data/store'
-import type { CuttingBatch, UnitId, WorkForm } from '../../data/types'
+import type { UnitId, WorkForm } from '../../data/types'
 
 export default function UnitProduction() {
   const { id = '' } = useParams()
@@ -76,47 +75,6 @@ export default function UnitProduction() {
   const pending = job ? jobWorkPending(step).pending : 0
 
   const isCutting = unit === 'cutting'
-  const u = p.measure === 'kg' ? 'kg' : 'm'
-  const batches = form.cuttingBatches ?? []
-
-  const addBatch = () => {
-    const nextNo = `B-${batches.length + 1}`
-    setForm((x) => ({
-      ...x,
-      cuttingBatches: [
-        ...(x.cuttingBatches ?? []),
-        { id: uid(), batchNo: nextNo, sizeGroup: '', sizes: '', pieces: 0, consumed: 0, scrapWastage: 0, reusableLeftover: 0 },
-      ],
-    }))
-  }
-
-  const updateBatch = (batchId: string, patch: Partial<CuttingBatch>) => {
-    setForm((x) => ({
-      ...x,
-      cuttingBatches: (x.cuttingBatches ?? []).map((b) => (b.id === batchId ? { ...b, ...patch } : b)),
-    }))
-  }
-
-  const applyBatchesToTotals = () => {
-    if (!batches.length) return
-    const totPcs = batches.reduce((s, b) => s + (b.pieces || 0), 0)
-    const totCons = round2(batches.reduce((s, b) => s + (b.consumed || 0), 0))
-    const totScrap = round2(batches.reduce((s, b) => s + (b.scrapWastage || 0), 0))
-    const totReus = round2(batches.reduce((s, b) => s + (b.reusableLeftover || 0), 0))
-    const allSizes = batches
-      .map((b) => b.sizes?.trim() || b.sizeGroup?.trim())
-      .filter(Boolean)
-      .join(', ')
-    setForm((x) => ({
-      ...x,
-      ...(allSizes ? { laySize: allSizes } : {}),
-      prodQty: totPcs > 0 ? String(totPcs) : x.prodQty,
-      consumed: totCons > 0 ? String(totCons) : x.consumed,
-      scrapWastage: String(totScrap),
-      wastage: String(totScrap),
-      reusableLeftover: String(totReus),
-    }))
-  }
 
   const doReceive = () => {
     if (run(() => receive(p.id, unit), `${p.no} received ✓`)) navigate('/u/working')
@@ -219,151 +177,23 @@ export default function UnitProduction() {
         {step.status === 'received' && !p.closedAt && (
           <Card title={isCutting ? 'Cutting entry & reconciliation' : 'Department work & reconciliation'} action={<span className="text-xs text-slate-500">Draft saved automatically</span>}>
             {isCutting ? (
-              <div className="space-y-4">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  {WORK_FIELDS.filter((f) => f.key !== 'wastage').map((f, i) => (
-                    <Field
-                      key={f.key}
-                      label={
-                        f.key === 'prodQty'
-                          ? `${i + 1}. Good Cut QTY (pcs)`
-                          : f.key === 'consumed'
-                            ? `${i + 1}. Net Consumed (${u})`
-                            : `${i + 1}. ${f.label}`
-                      }
-                      required={f.required}
-                      error={f.required ? error : undefined}
-                    >
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                {WORK_FIELDS.map((f) => {
+                  const val = f.key === 'wastage' ? form.wastage || form.scrapWastage || '' : form[f.key]
+                  const update = (v: string) => {
+                    setForm((x) => (f.key === 'wastage' ? { ...x, wastage: v, scrapWastage: v } : { ...x, [f.key]: v }))
+                    if (f.required) setError('')
+                  }
+                  return (
+                    <Field key={f.key} label={f.label} required={f.required} error={f.required ? error : undefined}>
                       {f.numeric ? (
-                        <NumInput
-                          id={`f-${f.key}`}
-                          value={form[f.key]}
-                          onValue={(v) => {
-                            setForm((x) => ({ ...x, [f.key]: v }))
-                            if (f.required) setError('')
-                          }}
-                        />
+                        <NumInput id={`f-${f.key}`} value={val} onValue={update} />
                       ) : (
-                        <Input id={`f-${f.key}`} value={form[f.key]} onChange={(e) => setForm((x) => ({ ...x, [f.key]: e.target.value }))} />
+                        <Input id={`f-${f.key}`} value={val} onChange={(e) => update(e.target.value)} />
                       )}
                     </Field>
-                  ))}
-                  <Field label={`7. Scrap Wastage (${u})`}>
-                    <NumInput
-                      id="f-scrapWastage"
-                      value={form.scrapWastage ?? form.wastage ?? ''}
-                      onValue={(v) => setForm((x) => ({ ...x, scrapWastage: v, wastage: v }))}
-                      placeholder="0"
-                    />
-                  </Field>
-                  <Field label={`8. Reusable Leftover (${u})`}>
-                    <NumInput
-                      id="f-reusableLeftover"
-                      value={form.reusableLeftover ?? ''}
-                      onValue={(v) => setForm((x) => ({ ...x, reusableLeftover: v }))}
-                      placeholder="0"
-                    />
-                  </Field>
-                  <Field label="Process Date">
-                    <Input type="date" value={form.processDate ?? ''} onChange={(e) => setForm((x) => ({ ...x, processDate: e.target.value }))} />
-                  </Field>
-                  <Field label="Cutting Master / Responsible">
-                    <Input value={form.responsible ?? ''} onChange={(e) => setForm((x) => ({ ...x, responsible: e.target.value }))} placeholder="Name" />
-                  </Field>
-                  <Field label="Remarks" className="sm:col-span-2">
-                    <Input value={form.remarks ?? ''} onChange={(e) => setForm((x) => ({ ...x, remarks: e.target.value }))} placeholder="Optional notes" />
-                  </Field>
-                </div>
-
-                {/* Live Cutting Calculation & Reconciliation */}
-                {(() => {
-                  const cons = toNum(form.consumed)
-                  const scrap = toNum(form.scrapWastage ?? form.wastage ?? '')
-                  const reusable = toNum(form.reusableLeftover ?? '')
-                  const pcs = toNum(form.prodQty)
-                  const avgCons = cons > 0 && pcs > 0 ? Math.round((cons / pcs) * 1000) / 1000 : 0
-                  const wastePct = totalQty > 0 ? round2((scrap / totalQty) * 100) : 0
-                  const otherBal = round2(totalQty - cons - scrap - reusable)
-                  return (
-                    <dl className="grid grid-cols-2 gap-3 rounded-lg bg-indigo-50 p-3 text-sm sm:grid-cols-4">
-                      <div>
-                        <dt className="text-xs font-medium text-indigo-900/70">Issued Fabric</dt>
-                        <dd className="font-bold text-indigo-950">{qty(totalQty, p.measure)}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-xs font-medium text-indigo-900/70">Avg Consumption / pc</dt>
-                        <dd className="font-bold text-indigo-950">{avgCons > 0 ? `${num(avgCons)} ${u}/pc` : '—'}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-xs font-medium text-indigo-900/70">Scrap Wastage %</dt>
-                        <dd className="font-bold text-red-700">{num(wastePct)}%</dd>
-                      </div>
-                      <div>
-                        <dt className="text-xs font-medium text-indigo-900/70">Other / Unreconciled Balance</dt>
-                        <dd className={cx('font-bold', otherBal < -0.01 ? 'text-red-700' : 'text-emerald-700')}>{qty(otherBal, p.measure)}</dd>
-                      </div>
-                    </dl>
                   )
-                })()}
-
-                {/* Optional Cutting Batches */}
-                <div className="border-t border-slate-100 pt-3">
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Cutting batches (optional · by size group)</span>
-                    <div className="flex gap-2">
-                      {batches.length > 0 && (
-                        <>
-                          <span className="text-xs text-slate-600">
-                            Batches sum: <b>{num(batches.reduce((s, b) => s + (b.pieces || 0), 0))} pcs</b>
-                            {toNum(form.prodQty) > 0 && batches.reduce((s, b) => s + (b.pieces || 0), 0) !== toNum(form.prodQty) && (
-                              <span className="ml-1 font-semibold text-amber-700">(≠ {num(toNum(form.prodQty))})</span>
-                            )}
-                          </span>
-                          <Button variant="secondary" className="min-h-8 px-2.5 text-xs" onClick={applyBatchesToTotals}>
-                            Sum batches into totals
-                          </Button>
-                        </>
-                      )}
-                      <Button variant="secondary" className="min-h-8 px-2.5 text-xs" onClick={addBatch}>
-                        + Add batch
-                      </Button>
-                    </div>
-                  </div>
-                  {batches.length > 0 && (
-                    <div className="space-y-2">
-                      {batches.map((b) => (
-                        <div key={b.id} className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-slate-50/50 p-2 sm:grid-cols-[5.5rem_1fr_5rem_5.5rem_5.5rem_5.5rem_2.25rem] sm:items-end">
-                          <Field label="Batch">
-                            <Input value={b.batchNo} onChange={(e) => updateBatch(b.id, { batchNo: e.target.value })} />
-                          </Field>
-                          <Field label="Size / Group">
-                            <Input value={b.sizes ?? ''} placeholder="e.g. S, M, L" onChange={(e) => updateBatch(b.id, { sizes: e.target.value, sizeGroup: e.target.value })} />
-                          </Field>
-                          <Field label="Pieces">
-                            <NumInput value={b.pieces ? String(b.pieces) : ''} onValue={(v) => updateBatch(b.id, { pieces: Math.round(toNum(v)) })} />
-                          </Field>
-                          <Field label={`Cons (${u})`}>
-                            <NumInput value={b.consumed ? String(b.consumed) : ''} onValue={(v) => updateBatch(b.id, { consumed: toNum(v) })} />
-                          </Field>
-                          <Field label={`Scrap (${u})`}>
-                            <NumInput value={b.scrapWastage ? String(b.scrapWastage) : ''} onValue={(v) => updateBatch(b.id, { scrapWastage: toNum(v) })} />
-                          </Field>
-                          <Field label={`Reus (${u})`}>
-                            <NumInput value={b.reusableLeftover ? String(b.reusableLeftover) : ''} onValue={(v) => updateBatch(b.id, { reusableLeftover: toNum(v) })} />
-                          </Field>
-                          <button
-                            type="button"
-                            aria-label="Remove batch"
-                            onClick={() => setForm((x) => ({ ...x, cuttingBatches: batches.filter((r) => r.id !== b.id) }))}
-                            className="grid size-9 place-items-center rounded text-lg text-slate-400 hover:bg-red-50 hover:text-red-600"
-                          >
-                            ×
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                })}
               </div>
             ) : (
               <div className="space-y-4">

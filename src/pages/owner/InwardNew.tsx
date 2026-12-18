@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useParams } from 'react-router'
 import { BackLink, CheckLine } from '../../components/shared'
-import { ActionBar, Button, Card, Combo, cx, Field, Input, NumInput, PageTitle, Segmented, Select, useRun } from '../../components/ui'
+import { ActionBar, Button, Card, Combo, cx, EmptyState, Field, Input, NumInput, PageTitle, Segmented, Select, useRun } from '../../components/ui'
 import { nextInwardNo, uid } from '../../data/api'
 import { COLOURS } from '../../data/constants'
-import { withUsed } from '../../data/derived'
-import { money, qty, round2, toNum, todayISO } from '../../data/format'
+import { inwardDate, inwardFabricOfPiece, inwardUnit, pieceUsed, withUsed } from '../../data/derived'
+import { fmtDate, money, qty, round2, toNum, todayISO } from '../../data/format'
 import { useData } from '../../data/store'
 import type { Inward, Measure, PieceType } from '../../data/types'
 
@@ -20,6 +20,8 @@ interface FabricRow {
 
 interface PieceRow {
   id: string
+  existingId?: string
+  usedQty?: number
   fabricId: string
   type: PieceType
   qty: string
@@ -29,31 +31,87 @@ interface PieceRow {
 }
 
 export default function InwardNew() {
-  const { db, addInward } = useData()
+  const { id } = useParams()
+  const { db, addInward, updateInward } = useData()
   const navigate = useNavigate()
   const run = useRun()
 
-  const [f, setF] = useState(() => ({
-    grd: todayISO(),
-    no: nextInwardNo(db),
-    supplier: '',
-    supplierLocation: '',
-    transport: '',
-    lrNo: '',
-    lot: '',
-    billNo: '',
-    billDate: todayISO(),
-    billAmount: '',
-    billQty: '',
-    billUnit: 'kg' as Measure,
-  }))
+  const existing = id ? db.inwards.find((i) => i.id === id) : undefined
+  const existingUnit = existing ? inwardUnit(existing) : ('kg' as Measure)
+  const anyPieceUsed = existing ? existing.pieces.some((p) => pieceUsed(p) > 0.004 || Boolean(p.usedIn)) : false
+
+  const [f, setF] = useState(() =>
+    existing
+      ? {
+          grd: inwardDate(existing),
+          no: existing.no,
+          supplier: existing.supplier,
+          supplierLocation: existing.supplierLocation ?? existing.location ?? '',
+          transport: existing.transport ?? '',
+          lrNo: existing.lrNo ?? '',
+          lot: existing.lot != null ? String(existing.lot) : existing.bags != null ? String(existing.bags) : '',
+          billNo: existing.billNo ?? '',
+          billDate: existing.billDate || inwardDate(existing),
+          billAmount: existing.billAmount ? String(existing.billAmount) : '',
+          billQty: existing.billQty ? String(existing.billQty) : '',
+          billUnit: existingUnit,
+        }
+      : {
+          grd: todayISO(),
+          no: nextInwardNo(db),
+          supplier: '',
+          supplierLocation: '',
+          transport: '',
+          lrNo: '',
+          lot: '',
+          billNo: '',
+          billDate: todayISO(),
+          billAmount: '',
+          billQty: '',
+          billUnit: 'kg' as Measure,
+        },
+  )
 
   const firstFabId = useRef(uid())
-  const [fabrics, setFabrics] = useState<FabricRow[]>(() => [{ id: firstFabId.current, name: '', price: '', colour: '', gsm: '', width: '' }])
-  const [rows, setRows] = useState<PieceRow[]>(() => [{ id: uid(), fabricId: firstFabId.current, type: 'Lump', qty: '', parcelNo: '', altQty: '', remarks: '' }])
+  const [fabrics, setFabrics] = useState<FabricRow[]>(() =>
+    existing?.fabrics?.length
+      ? existing.fabrics.map((x) => ({
+          id: x.id,
+          name: x.name,
+          price: x.price ? String(x.price) : '',
+          colour: x.colour ?? '',
+          gsm: x.gsm ?? '',
+          width: x.width ?? '',
+        }))
+      : [{ id: firstFabId.current, name: '', price: '', colour: '', gsm: '', width: '' }],
+  )
+  const [rows, setRows] = useState<PieceRow[]>(() =>
+    existing?.pieces?.length
+      ? existing.pieces.map((p) => ({
+          id: p.id,
+          existingId: p.id,
+          usedQty: pieceUsed(p),
+          fabricId: p.fabricId ?? inwardFabricOfPiece(existing, p).id,
+          type: p.type,
+          qty: p.qty ? String(p.qty) : '',
+          parcelNo: p.parcelNo ?? '',
+          altQty: p.altQty ? String(p.altQty) : '',
+          remarks: p.remarks ?? '',
+        }))
+      : [{ id: uid(), fabricId: firstFabId.current, type: 'Lump', qty: '', parcelNo: '', altQty: '', remarks: '' }],
+  )
   const [errors, setErrors] = useState<Record<string, string>>({})
   const qtyRefs = useRef<Record<string, HTMLInputElement | null>>({})
   const focusNext = useRef<string | null>(null)
+
+  if (id && !existing) {
+    return (
+      <>
+        <BackLink to="/inward" label="Inward" />
+        <EmptyState title="Inward not found" />
+      </>
+    )
+  }
 
   useEffect(() => {
     if (focusNext.current) {
@@ -106,7 +164,12 @@ export default function InwardNew() {
     ])
   }
 
-  const removeRow = (id: string) => setRows((rs) => (rs.length > 1 ? rs.filter((r) => r.id !== id) : rs))
+  const removeRow = (id: string) =>
+    setRows((rs) => {
+      const target = rs.find((r) => r.id === id)
+      if (target?.usedQty && target.usedQty > 0.004) return rs
+      return rs.length > 1 ? rs.filter((r) => r.id !== id) : rs
+    })
 
   const validFabrics = fabrics.filter((x) => x.name.trim())
   const filled = rows.filter((r) => toNum(r.qty) > 0)
@@ -147,43 +210,45 @@ export default function InwardNew() {
     if (Object.values(e).some(Boolean)) return
 
     let saved: Inward | null = null
+    const payload = {
+      grd: f.grd,
+      no: f.no.trim(),
+      supplier: f.supplier.trim(),
+      supplierLocation: f.supplierLocation.trim(),
+      transport: f.transport.trim(),
+      lrNo: f.lrNo.trim(),
+      lot: f.lot.trim() ? parseInt(f.lot, 10) : undefined,
+      billNo: f.billNo.trim(),
+      billDate: f.billDate,
+      billAmount: billAmt,
+      billUnit: f.billUnit,
+      billQty: toNum(f.billQty),
+      fabrics: validFabrics.map((x) => ({
+        id: x.id,
+        name: x.name.trim(),
+        price: toNum(x.price),
+        ...(x.colour.trim() ? { colour: x.colour.trim() } : {}),
+        ...(x.gsm.trim() ? { gsm: x.gsm.trim() } : {}),
+        ...(x.width.trim() ? { width: x.width.trim() } : {}),
+      })),
+      pieces: filled.map((r) => ({
+        ...(r.existingId ? { id: r.existingId } : {}),
+        fabricId: r.fabricId,
+        type: r.type,
+        qty: toNum(r.qty),
+        ...(r.parcelNo.trim() ? { parcelNo: r.parcelNo.trim() } : {}),
+        ...(toNum(r.altQty) > 0 ? { altQty: toNum(r.altQty), altMeasure: f.billUnit === 'kg' ? ('m' as const) : ('kg' as const) } : {}),
+        remarks: r.remarks.trim(),
+      })),
+    }
     const ok = run(
       () => {
-        saved = addInward({
-          grd: f.grd,
-          no: f.no.trim(),
-          supplier: f.supplier.trim(),
-          supplierLocation: f.supplierLocation.trim(),
-          transport: f.transport.trim(),
-          lrNo: f.lrNo.trim(),
-          lot: f.lot.trim() ? parseInt(f.lot, 10) : undefined,
-          billNo: f.billNo.trim(),
-          billDate: f.billDate,
-          billAmount: billAmt,
-          billUnit: f.billUnit,
-          billQty: toNum(f.billQty),
-          fabrics: validFabrics.map((x) => ({
-            id: x.id,
-            name: x.name.trim(),
-            price: toNum(x.price),
-            ...(x.colour.trim() ? { colour: x.colour.trim() } : {}),
-            ...(x.gsm.trim() ? { gsm: x.gsm.trim() } : {}),
-            ...(x.width.trim() ? { width: x.width.trim() } : {}),
-          })),
-          pieces: filled.map((r) => ({
-            fabricId: r.fabricId,
-            type: r.type,
-            qty: toNum(r.qty),
-            ...(r.parcelNo.trim() ? { parcelNo: r.parcelNo.trim() } : {}),
-            ...(toNum(r.altQty) > 0 ? { altQty: toNum(r.altQty), altMeasure: f.billUnit === 'kg' ? 'm' : 'kg' } : {}),
-            remarks: r.remarks.trim(),
-          })),
-        })
+        saved = existing ? updateInward(existing.id, payload) : addInward(payload)
       },
-      `Inward ${f.no.trim()} saved ✓ · ${filled.length} pieces added to Fabric Master`,
+      existing ? `Inward ${f.no.trim()} updated ✓` : `Inward ${f.no.trim()} saved ✓ · ${filled.length} pieces added to Fabric Master`,
     )
     if (ok && saved) {
-      navigate(openPrint ? `/inward/${(saved as Inward).id}/packing-slip` : '/inward')
+      navigate(openPrint ? `/inward/${(saved as Inward).id}/packing-slip` : existing ? `/inward/${(saved as Inward).id}` : '/inward')
     }
   }
 
@@ -201,8 +266,11 @@ export default function InwardNew() {
 
   return (
     <>
-      <BackLink to="/inward" label="Inward" />
-      <PageTitle title="New Inward" sub="Fabric bought · Packing Slip" />
+      <BackLink to={existing ? `/inward/${existing.id}` : '/inward'} label={existing ? existing.no : 'Inward'} />
+      <PageTitle
+        title={existing ? `Edit ${existing.no}` : 'New Inward'}
+        sub={existing ? `${existing.supplier} · GRD ${fmtDate(inwardDate(existing))}` : 'Fabric bought · Packing Slip'}
+      />
 
       {/* 2.1 Card "Bill & transport details" — exact order 1..11 */}
       <Card title="Bill & transport details">
@@ -242,7 +310,10 @@ export default function InwardNew() {
               <NumInput value={f.billQty} onValue={(v) => set('billQty', v)} placeholder="e.g. 310" className="min-w-0 flex-1" />
               <Segmented
                 value={f.billUnit}
-                onChange={(v) => set('billUnit', v)}
+                onChange={(v) => {
+                  if (anyPieceUsed && v !== f.billUnit) return
+                  set('billUnit', v)
+                }}
                 options={[
                   { value: 'kg', label: 'Kgs' },
                   { value: 'm', label: 'Meters' },
@@ -323,7 +394,7 @@ export default function InwardNew() {
                   type="button"
                   aria-label={`Remove piece ${i + 1}`}
                   onClick={() => removeRow(r.id)}
-                  disabled={rows.length === 1}
+                  disabled={rows.length === 1 || (r.usedQty ?? 0) > 0.004}
                   className="grid size-9 place-items-center rounded-lg text-xl text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
                 >
                   ×

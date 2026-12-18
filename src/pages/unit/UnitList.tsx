@@ -1,5 +1,6 @@
 import { useNavigate } from 'react-router'
 import { JobWorkerTag } from '../../components/Controls'
+import { ProductionTypeTag } from '../../components/shared'
 import { Badge, Button, DataList, EmptyState, PageTitle } from '../../components/ui'
 import { stepOf } from '../../data/derived'
 import { fmtDate } from '../../data/format'
@@ -51,7 +52,15 @@ export default function UnitList({ tab }: { tab: Tab }) {
           rowKey={(r) => r.p.id}
           onOpen={open}
           columns={[
-            { label: 'Production No', cell: ({ p }) => <span className="font-semibold text-slate-900">{p.no}</span> },
+            {
+              label: 'Production No',
+              cell: ({ p }) => (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-slate-900">{p.no}</span>
+                  <ProductionTypeTag p={p} />
+                </div>
+              ),
+            },
             { label: 'MI No (stage)', cell: ({ s }) => <span className="font-medium text-indigo-700">{s.issueNo}</span> },
             {
               label: 'Style',
@@ -86,8 +95,11 @@ export default function UnitList({ tab }: { tab: Tab }) {
           card={({ p, s }) => (
             <>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-lg font-bold text-slate-900">
-                  {p.no} <span className="text-sm font-medium text-indigo-700">· {s.issueNo}</span>
+                <span className="flex flex-wrap items-center gap-1.5 text-lg font-bold text-slate-900">
+                  <span>
+                    {p.no} <span className="text-sm font-medium text-indigo-700">· {s.issueNo}</span>
+                  </span>
+                  <ProductionTypeTag p={p} />
                 </span>
                 <span className="text-xs text-slate-500">{dateOf(s)}</span>
               </div>

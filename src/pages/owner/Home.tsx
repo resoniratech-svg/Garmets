@@ -2,12 +2,13 @@ import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { JobWorkerTag, ReturnModal } from '../../components/Controls'
 import { CheckModal, SendModal } from '../../components/OwnerModals'
-import { Button, Card, EmptyState, PageTitle, UnitTag } from '../../components/ui'
-import { UNITS, unitInfo } from '../../data/constants'
-import { canReturnBalance, currentIssueNo, currentStep, isReadyToSend, isWaitingCheck, jobWorkerTotals, neverSent, rawMaterial } from '../../data/derived'
+import { ProductionTypeTag } from '../../components/shared'
+import { Button, Card, EmptyState, PageTitle, Segmented, UnitTag } from '../../components/ui'
+import { productionTypeInfo, UNITS, unitInfo } from '../../data/constants'
+import { canReturnBalance, currentIssueNo, currentStep, isReadyToSend, isWaitingCheck, jobWorkerTotals, neverSent, productionTypeOf, rawMaterial } from '../../data/derived'
 import { fmtDate, num, qty, todayISO } from '../../data/format'
 import { useData } from '../../data/store'
-import type { Production } from '../../data/types'
+import type { Production, ProductionType } from '../../data/types'
 
 function Stat({ label, value, tone }: { label: string; value: number; tone: string }) {
   return (
@@ -21,7 +22,7 @@ function Stat({ label, value, tone }: { label: string; value: number; tone: stri
 function Row({ p, line, button }: { p: Production; line: ReactNode; button: ReactNode }) {
   return (
     <li className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center">
-      <Link to={`/productions/${p.id}`} className="min-w-0 flex-1">
+      <Link to={`/production/${p.id}`} className="min-w-0 flex-1">
         <div className="font-semibold text-slate-900">{line}</div>
         <div className="truncate text-sm text-slate-500">
           {currentIssueNo(p)} · {p.style.styleName} / {p.style.styleId} · {p.style.product}
@@ -37,17 +38,37 @@ export default function Home() {
   const [checkId, setCheckId] = useState<string | null>(null)
   const [sendId, setSendId] = useState<string | null>(null)
   const [returnId, setReturnId] = useState<string | null>(null)
-  const toReturn = db.productions.filter((p) => canReturnBalance(db, p))
+  const [typeFilter, setTypeFilter] = useState<'all' | ProductionType>('all')
+  const matchesType = (p: Production) => typeFilter === 'all' || productionTypeOf(p) === typeFilter
+  const toReturn = db.productions.filter((p) => canReturnBalance(db, p) && matchesType(p))
   const pendingWorkers = jobWorkerTotals(db, todayISO()).filter((w) => w.pending > 0)
 
-  const running = db.productions.filter((p) => !p.closedAt)
+  const running = db.productions.filter((p) => !p.closedAt && matchesType(p))
   const waiting = running.filter(isWaitingCheck)
   const ready = running.filter(isReadyToSend)
   const atUnit = (u: string) => running.filter((p) => p.current === u).length
+  const visibleUnits = typeFilter === 'all' ? UNITS : UNITS.filter((u) => productionTypeInfo(typeFilter).defaultUnits.includes(u.id) || atUnit(u.id) > 0)
 
   return (
     <>
-      <PageTitle title="Home" sub="Garments · Owner" action={<Link to="/productions/new"><Button>+ New Production</Button></Link>} />
+      <PageTitle title="Home" sub="Garments · Owner" action={<Link to="/production/new"><Button>+ New Production</Button></Link>} />
+
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <Segmented
+          value={typeFilter}
+          onChange={setTypeFilter}
+          options={[
+            { value: 'all', label: 'All Units' },
+            { value: 'woven', label: 'Woven' },
+            { value: 'knitted', label: 'Knitted (Sports)' },
+          ]}
+        />
+        {typeFilter !== 'all' && (
+          <span className="text-xs font-medium text-slate-500">
+            Default stages: {productionTypeInfo(typeFilter).defaultUnits.map((u) => unitInfo(u).short).join(' → ')}
+          </span>
+        )}
+      </div>
 
       <div className="grid grid-cols-3 gap-2 md:gap-4">
         <Stat label="Running" value={running.length} tone="text-indigo-700" />
@@ -56,7 +77,7 @@ export default function Home() {
       </div>
 
       <div className="mt-4 flex flex-wrap gap-2">
-        {UNITS.map((u) => (
+        {visibleUnits.map((u) => (
           <span key={u.id} className="inline-flex items-center gap-1">
             <UnitTag unit={u.id} short className={atUnit(u.id) ? '' : 'opacity-60'} />
             <span className="-ml-0.5 text-xs font-bold text-slate-700">{atUnit(u.id)}</span>
@@ -77,10 +98,14 @@ export default function Home() {
                     key={p.id}
                     p={p}
                     line={
-                      <>
-                        {p.no} · {unitInfo(s.unit).name} submitted <JobWorkerTag step={s} className="ml-1" />
-                        <span className="ml-2 text-xs font-normal whitespace-nowrap text-slate-500">{fmtDate(s.submittedAt)}</span>
-                      </>
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        <span>
+                          {p.no} · {unitInfo(s.unit).name} submitted
+                        </span>
+                        <ProductionTypeTag p={p} />
+                        <JobWorkerTag step={s} />
+                        <span className="text-xs font-normal whitespace-nowrap text-slate-500">{fmtDate(s.submittedAt)}</span>
+                      </span>
                     }
                     button={
                       <Button full onClick={() => setCheckId(p.id)}>
@@ -106,9 +131,12 @@ export default function Home() {
                     key={p.id}
                     p={p}
                     line={
-                      <>
-                        {p.no} · {last ? `${unitInfo(last.unit).short} confirmed` : 'Not sent yet'}
-                      </>
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        <span>
+                          {p.no} · {last ? `${unitInfo(last.unit).short} confirmed` : 'Not sent yet'}
+                        </span>
+                        <ProductionTypeTag p={p} />
+                      </span>
                     }
                     button={
                       <Button full variant="secondary" className="!border-indigo-300 !text-indigo-700" onClick={() => setSendId(p.id)}>
@@ -156,9 +184,12 @@ export default function Home() {
                     key={p.id}
                     p={p}
                     line={
-                      <>
-                        {p.no} has {qty(rawMaterial(db, p).balance, p.measure)} balance
-                      </>
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        <span>
+                          {p.no} has {qty(rawMaterial(db, p).balance, p.measure)} balance
+                        </span>
+                        <ProductionTypeTag p={p} />
+                      </span>
                     }
                     button={
                       <Button full variant="secondary" className="!border-emerald-300 !text-emerald-800" onClick={() => setReturnId(p.id)}>
@@ -180,7 +211,7 @@ export default function Home() {
       )}
 
       <div className="mt-6 md:hidden">
-        <Link to="/productions/new">
+        <Link to="/production/new">
           <Button full size="lg">+ New Production</Button>
         </Link>
       </div>

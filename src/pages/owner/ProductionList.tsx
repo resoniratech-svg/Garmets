@@ -1,11 +1,12 @@
+import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { JobWorkerTag } from '../../components/Controls'
-import { StatusBadge } from '../../components/shared'
-import { ActionBar, Button, DataList, EmptyState, PageTitle, UnitTag } from '../../components/ui'
-import { costBreakdown, currentIssueNo, currentStep } from '../../data/derived'
+import { ProductionTypeTag, StatusBadge } from '../../components/shared'
+import { ActionBar, Button, DataList, EmptyState, PageTitle, Segmented, UnitTag } from '../../components/ui'
+import { costBreakdown, currentIssueNo, currentStep, productionTypeOf } from '../../data/derived'
 import { fmtDate, money } from '../../data/format'
 import { useData } from '../../data/store'
-import type { Production } from '../../data/types'
+import type { Production, ProductionType } from '../../data/types'
 
 const nowAt = (p: Production) =>
   p.current ? (
@@ -20,36 +21,78 @@ const nowAt = (p: Production) =>
 export default function ProductionList() {
   const { db } = useData()
   const navigate = useNavigate()
+  const [typeFilter, setTypeFilter] = useState<'all' | ProductionType>('all')
   const newBtn = (
-    <Link to="/productions/new">
+    <Link to="/production/new" className="flex-1 md:flex-none">
       <Button full>+ New Production</Button>
+    </Link>
+  )
+  const printUrl = typeFilter === 'all' ? '/production/print' : `/production/print?type=${typeFilter}`
+  const printBtn = (
+    <Link to={printUrl} className="flex-1 md:flex-none">
+      <Button full variant="secondary">
+        🖨 Print
+      </Button>
     </Link>
   )
   const perPiece = (p: Production) => {
     const c = costBreakdown(db, p)
-    return c.finalPieces > 0 ? (
+    return c.pieces > 0 ? (
       <span className="whitespace-nowrap">
         <b className="text-slate-900">{money(c.perPiece)}</b>
         {!p.closedAt && <span className="block text-xs text-amber-700">estimate</span>}
       </span>
     ) : (
-      <span className="text-slate-400">—</span>
+      <span className="text-xs text-slate-400">After Cutting</span>
     )
   }
-  const rows = [...db.productions].sort((a, b) => Number(!!a.closedAt) - Number(!!b.closedAt) || b.no.localeCompare(a.no))
+  const wovenCount = db.productions.filter((p) => productionTypeOf(p) === 'woven').length
+  const knittedCount = db.productions.filter((p) => productionTypeOf(p) === 'knitted').length
+  const rows = [...db.productions]
+    .filter((p) => typeFilter === 'all' || productionTypeOf(p) === typeFilter)
+    .sort((a, b) => Number(!!a.closedAt) - Number(!!b.closedAt) || b.no.localeCompare(a.no))
 
   return (
     <>
-      <PageTitle title="Productions" action={newBtn} />
+      <PageTitle
+        title="Production"
+        action={
+          <div className="flex gap-2">
+            {rows.length > 0 && printBtn}
+            {newBtn}
+          </div>
+        }
+      />
+      {db.productions.length > 0 && (
+        <div className="mb-4">
+          <Segmented
+            value={typeFilter}
+            onChange={setTypeFilter}
+            options={[
+              { value: 'all', label: `All (${db.productions.length})` },
+              { value: 'woven', label: `Woven (${wovenCount})` },
+              { value: 'knitted', label: `Knitted (Sports) (${knittedCount})` },
+            ]}
+          />
+        </div>
+      )}
       {rows.length === 0 ? (
-        <EmptyState title="No productions yet — tap + New Production" />
+        <EmptyState title={db.productions.length ? 'No productions match this type' : 'No productions yet — tap + New Production'} />
       ) : (
         <DataList
           rows={rows}
           rowKey={(p) => p.id}
-          onOpen={(p) => navigate(`/productions/${p.id}`)}
+          onOpen={(p) => navigate(`/production/${p.id}`)}
           columns={[
-            { label: 'Production No', cell: (p) => <span className="font-semibold text-slate-900">{p.no}</span> },
+            {
+              label: 'Production No',
+              cell: (p) => (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-slate-900">{p.no}</span>
+                  <ProductionTypeTag p={p} />
+                </div>
+              ),
+            },
             {
               label: 'Style',
               cell: (p) => (
@@ -84,8 +127,11 @@ export default function ProductionList() {
               <div className="mt-1 text-sm text-slate-600">
                 {p.style.styleName} / {p.style.styleId} · {p.style.product}
               </div>
-              <div className="mt-2 flex items-center justify-between gap-2">
-                <StatusBadge p={p} />
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <ProductionTypeTag p={p} />
+                  <StatusBadge p={p} />
+                </span>
                 <span className="text-sm text-slate-600">{perPiece(p)}</span>
               </div>
             </>
@@ -93,7 +139,10 @@ export default function ProductionList() {
         />
       )}
       <div className="md:hidden">
-        <ActionBar>{newBtn}</ActionBar>
+        <ActionBar>
+          {rows.length > 0 && printBtn}
+          {newBtn}
+        </ActionBar>
       </div>
     </>
   )

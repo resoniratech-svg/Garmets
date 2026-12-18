@@ -5,5 +5,7 @@ body { @apply bg-white text-slate-900 antialiased; }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--color-indigo-600); }
 
 @media print {
-  @page { size: A4; margin: 8mm; }
+  @page { size: A4 portrait; margin: 10mm; }
+  thead { display: table-header-group; }
+  tr { break-inside: avoid; }
 }

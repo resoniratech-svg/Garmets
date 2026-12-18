@@ -1,7 +1,7 @@
 import { useNavigate, useParams } from 'react-router'
 import { BackLink, StatusBadge } from '../../components/shared'
-import { Card, DataList, EmptyState, PageTitle } from '../../components/ui'
-import { fabricSummaries, stockKey } from '../../data/derived'
+import { Badge, Card, DataList, EmptyState, PageTitle } from '../../components/ui'
+import { fabricSummaries, inwardFabricOfPiece, inwardUnit, pieceAvailable, pieceUsed, stockKey } from '../../data/derived'
 import { fmtDate, money, qty } from '../../data/format'
 import { useData } from '../../data/store'
 
@@ -10,21 +10,24 @@ export default function StockFabric() {
   const { db } = useData()
   const navigate = useNavigate()
   const g = fabricSummaries(db).find((x) => x.key === key)
-  const rows = db.inwards.flatMap((inw) =>
-    stockKey(inw.fabric, inw.measure) === key ? inw.pieces.filter((p) => !p.usedIn).map((piece) => ({ inw, piece })) : [],
-  )
+  const rows = db.inwards.flatMap((inw) => {
+    const u = inwardUnit(inw)
+    return inw.pieces
+      .filter((pc) => stockKey(inwardFabricOfPiece(inw, pc).name, u) === key && pieceAvailable(pc) > 0.004)
+      .map((piece) => ({ inw, piece, avail: pieceAvailable(piece), used: pieceUsed(piece), measure: u }))
+  })
 
   if (!g)
     return (
       <>
-        <BackLink to="/stock" label="Stock" />
+        <BackLink to="/fabric-master" label="Fabric Master (Stock)" />
         <EmptyState title="Fabric not found" />
       </>
     )
 
   return (
     <>
-      <BackLink to="/stock" label="Stock" />
+      <BackLink to="/fabric-master" label="Fabric Master (Stock)" />
       <PageTitle title={g.fabric} sub={`${qty(g.received, g.measure)} received · ${qty(g.used, g.measure)} used · ${qty(g.left, g.measure)} remaining`} />
 
       <div className="mb-4 grid grid-cols-3 gap-2 text-center sm:gap-4">
@@ -49,14 +52,14 @@ export default function StockFabric() {
           <DataList
             rows={g.uses}
             rowKey={(u) => u.production.id}
-            onOpen={(u) => navigate(`/productions/${u.production.id}`)}
+            onOpen={(u) => navigate(`/production/${u.production.id}`)}
             columns={[
               { label: 'Date', cell: (u) => fmtDate(u.production.createdAt) },
               { label: 'Production No', cell: (u) => <span className="font-medium text-slate-900">{u.production.no}</span> },
               { label: 'MI ID', cell: (u) => u.production.miId },
               { label: 'Style', cell: (u) => `${u.production.style.styleName} / ${u.production.style.styleId}` },
               { label: 'Pieces', cell: (u) => u.pieces },
-              { label: 'Consumed', cell: (u) => <b>{qty(u.qty, g.measure)}</b> },
+              { label: 'Taken', cell: (u) => <b>{qty(u.qty, g.measure)}</b> },
               { label: 'Status', cell: (u) => <StatusBadge p={u.production} /> },
             ]}
             card={(u) => (
@@ -87,8 +90,22 @@ export default function StockFabric() {
               { label: 'Inward No', cell: (r) => r.inw.no },
               { label: 'Supplier', cell: (r) => r.inw.supplier },
               { label: 'Type', cell: (r) => r.piece.type },
-              { label: 'Qty', cell: (r) => <b>{qty(r.piece.qty, r.inw.measure)}</b> },
+              {
+                label: 'Available',
+                cell: (r) => (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <b className="text-emerald-700">{qty(r.avail, r.measure)}</b>
+                    {r.used > 0.004 && (
+                      <>
+                        <span className="text-xs text-slate-500">(of {qty(r.piece.qty, r.measure)})</span>
+                        <Badge tone="amber">Partly used</Badge>
+                      </>
+                    )}
+                  </div>
+                ),
+              },
               { label: 'Rate', cell: (r) => money(r.piece.rate) },
+              { label: 'Remarks', cell: (r) => <span className="text-slate-600">{r.piece.remarks || '—'}</span> },
             ]}
             card={(r) => (
               <div className="flex items-center justify-between gap-3">
@@ -96,10 +113,17 @@ export default function StockFabric() {
                   <div className="font-semibold text-slate-900">{r.inw.supplier}</div>
                   <div className="text-sm text-slate-500">
                     {r.inw.no} · {r.piece.type}
+                    {r.piece.remarks && ` · ${r.piece.remarks}`}
                   </div>
+                  {r.used > 0.004 && (
+                    <div className="mt-1">
+                      <Badge tone="amber">Partly used · {qty(r.used, r.measure)} taken</Badge>
+                    </div>
+                  )}
                 </div>
                 <div className="text-right">
-                  <div className="font-bold">{qty(r.piece.qty, r.inw.measure)}</div>
+                  <div className="font-bold text-emerald-700">{qty(r.avail, r.measure)}</div>
+                  {r.used > 0.004 && <div className="text-xs text-slate-500">of {qty(r.piece.qty, r.measure)}</div>}
                   <div className="text-sm text-slate-500">@ {money(r.piece.rate)}</div>
                 </div>
               </div>

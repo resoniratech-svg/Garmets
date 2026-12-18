@@ -14,7 +14,7 @@ export default function JobCardPrint() {
   const unit = (user?.role === 'owner' ? unitParam : user?.role) as UnitId | undefined
   const p = db.productions.find((x) => x.id === id)
   const s = p && unit ? stepOf(p, unit) : undefined
-  const back = user?.role === 'owner' ? `/productions/${id}` : `/u/p/${id}`
+  const back = user?.role === 'owner' ? `/production/${id}` : `/u/p/${id}`
 
   if (!p || !s || !unit || s.status === 'not_started')
     return (

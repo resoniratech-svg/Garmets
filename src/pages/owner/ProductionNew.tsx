@@ -1,42 +1,70 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { ChargesEditor, fromChargesDraft, toChargesDraft, type ChargesDraft } from '../../components/Controls'
+import {
+  BomPerPieceEditor,
+  ChargesEditor,
+  fromBomDraft,
+  fromChargesDraft,
+  SizeGroupsEditor,
+  toBomDraft,
+  toChargesDraft,
+  type BomDraft,
+  type ChargesDraft,
+} from '../../components/Controls'
 import { SendModal } from '../../components/OwnerModals'
 import { TotalsStrip } from '../../components/ProductionParts'
 import { BackLink } from '../../components/shared'
-import { ActionBar, Button, Card, Combo, cx, EmptyState, Field, NumInput, PageTitle, Segmented, Select, UnitTag, useRun } from '../../components/ui'
+import { ActionBar, Badge, Button, Card, Combo, cx, EmptyState, Field, Input, NumInput, PageTitle, Segmented, Select, UnitTag, useRun } from '../../components/ui'
 import { nextProductionNo, uid } from '../../data/api'
-import { BOM_ITEMS, BOM_UNITS, emptyCharges, GENDERS, MODELS, PRODUCTS, SLEEVES, STYLE_STATUSES, UNITS } from '../../data/constants'
-import { checkQty, currentCode, fabricRequired, fabricSummaries, isStopped, totals, withUsed } from '../../data/derived'
+import { COLOURS, emptyCharges, emptyProcessCharges, GENDERS, MODELS, PRODUCTION_TYPES, productionTypeInfo, PRODUCTS, SLEEVES, STYLE_STATUSES, UNITS } from '../../data/constants'
+import {
+  autoTake,
+  bomPerPiece,
+  currentCode,
+  estimatePieces,
+  fabricSummaries,
+  inwardDate,
+  inwardFabricOfPiece,
+  inwardUnit,
+  isStopped,
+  pieceAvailable,
+  pieceUsed,
+  processChargesSummary,
+  styleConsumptionForMethod,
+  totals,
+  withUsed,
+} from '../../data/derived'
 import { fmtDate, measureName, money, num, qty, round2, toNum } from '../../data/format'
 import { useData } from '../../data/store'
-import type { Inward, Measure, Piece, StyleDetails, UnitId } from '../../data/types'
+import type { Inward, ManufacturingMethod, Measure, Piece, ProcessChargeConfig, ProductionType, SizeGroup, StyleDetails, UnitId } from '../../data/types'
 
-const STEPS = ['Style & Order', 'Fabric', 'BOM', 'Job Card']
-
-interface BomDraft {
-  id: string
-  item: string
-  qty: string
-  unit: string
-  amount: string
-}
+const STEPS = ['Fabric', 'Quantity', 'Style', 'BOM & Charges', 'Job Card']
 
 const pieceKey = (inwardId: string, pieceId: string) => `${inwardId}/${pieceId}`
 
 function StepBar({ step, onGo }: { step: number; onGo: (i: number) => void }) {
   return (
-    <ol className="mb-5 grid grid-cols-4 gap-1.5">
+    <ol className="mb-5 grid grid-cols-5 gap-1.5">
       {STEPS.map((s, i) => (
         <li key={s}>
           <button
             type="button"
-            disabled={i >= step}
             onClick={() => onGo(i)}
-            className="flex min-h-11 w-full flex-col items-start justify-center gap-1 text-left disabled:cursor-default"
+            aria-current={i === step ? 'step' : undefined}
+            className="group flex min-h-11 w-full cursor-pointer flex-col items-start justify-center gap-1 text-left"
           >
-            <span className={cx('h-1.5 w-full rounded-full', i <= step ? 'bg-indigo-600' : 'bg-slate-200')} />
-            <span className={cx('text-xs font-semibold sm:text-sm', i === step ? 'text-indigo-700' : i < step ? 'text-slate-700' : 'text-slate-400')}>
+            <span
+              className={cx(
+                'h-1.5 w-full rounded-full transition',
+                i === step ? 'bg-indigo-600' : i < step ? 'bg-indigo-400 group-hover:bg-indigo-500' : 'bg-slate-200 group-hover:bg-indigo-200',
+              )}
+            />
+            <span
+              className={cx(
+                'text-[11px] leading-tight font-semibold transition sm:text-sm',
+                i === step ? 'text-indigo-700' : i < step ? 'text-slate-700 group-hover:text-indigo-700' : 'text-slate-500 group-hover:text-indigo-700',
+              )}
+            >
               {i + 1} {s}
             </span>
           </button>
@@ -52,9 +80,18 @@ export default function ProductionNew() {
   const run = useRun()
 
   const [step, setStep] = useState(0)
-  const [measure, setMeasure] = useState<Measure>('kg')
-  const [sel, setSel] = useState<string[]>([])
+  const [prodNo, setProdNo] = useState(() => nextProductionNo(db))
+  const [productionType, setProductionType] = useState<ProductionType>(() => {
+    const sum = fabricSummaries(db)
+    if (sum.some((f) => f.measure === 'kg' && f.left > 0)) return 'knitted'
+    if (sum.some((f) => f.measure === 'm' && f.left > 0)) return 'woven'
+    return 'knitted'
+  })
+  const [measure, setMeasure] = useState<Measure>(() => productionTypeInfo(productionType).defaultMeasure)
   const [fabricPick, setFabricPick] = useState<string | null>(null)
+  const [takeTarget, setTakeTarget] = useState('')
+  const [takeMap, setTakeMap] = useState<Record<string, string>>({})
+  const [styleSearch, setStyleSearch] = useState('')
   const [style, setStyle] = useState<StyleDetails>({
     styleName: '',
     styleId: '',
@@ -67,16 +104,38 @@ export default function ProductionNew() {
     fabric: '',
   })
   const [fabricTouched, setFabricTouched] = useState(false)
+  const [manufacturingMethod, setManufacturingMethod] = useState<ManufacturingMethod>('inHouse')
+  const [sizeGroups, setSizeGroups] = useState<SizeGroup[]>([])
   const [bom, setBom] = useState<BomDraft[]>([])
-  const [units, setUnits] = useState<UnitId[]>(['cutting', 'stitching', 'packing', 'dispatch'])
-  const [errors, setErrors] = useState<Record<string, string>>({})
-  const [orderQty, setOrderQty] = useState('')
-  const [fpp, setFpp] = useState('')
   const [charges, setCharges] = useState<ChargesDraft>(() => toChargesDraft(emptyCharges()))
+  const [processCharges, setProcessCharges] = useState<ProcessChargeConfig[]>(() => emptyProcessCharges())
+  const [units, setUnits] = useState<UnitId[]>(() => productionTypeInfo(productionType).defaultUnits)
+  const [errors, setErrors] = useState<Record<string, string>>({})
   const [created, setCreated] = useState<{ id: string; no: string; miId: string } | null>(null)
   const [sendOpen, setSendOpen] = useState(false)
 
-  // Fabrics in stock for the chosen unit (Kg / Metre)
+  const typeInfo = productionTypeInfo(productionType)
+
+  const selectProductionType = (pt: ProductionType) => {
+    if (pt === productionType) return
+    const info = productionTypeInfo(pt)
+    setProductionType(pt)
+    setUnits(info.defaultUnits)
+    const stock = fabricSummaries(db)
+    const hasCurrent = stock.some((f) => f.measure === measure && f.left > 0)
+    const hasPreferred = stock.some((f) => f.measure === info.defaultMeasure && f.left > 0)
+    const nextMeasure = pt === 'knitted' ? (hasPreferred ? 'kg' : measure) : hasCurrent ? measure : hasPreferred ? info.defaultMeasure : measure
+    if (nextMeasure !== measure) {
+      setMeasure(nextMeasure)
+      setFabricPick(null)
+      setTakeTarget('')
+      setTakeMap({})
+      if (!fabricTouched && !style.masterId) setStyle((s) => ({ ...s, fabric: '' }))
+    }
+    setErrors({})
+  }
+
+  // Fabrics in stock for the chosen unit (Kgs / Meters)
   const fabrics = useMemo(
     () =>
       fabricSummaries(db)
@@ -84,30 +143,175 @@ export default function ProductionNew() {
         .map((f) => ({ ...f, name: f.fabric, qty: f.left })),
     [db, measure],
   )
-  // The style's fabric if it is in stock, or the only fabric in stock → choose it automatically
-  const styleFabric = fabrics.find((f) => f.name.toLowerCase() === style.fabric.trim().toLowerCase())?.name
-  const fabric = fabricPick ?? styleFabric ?? (fabrics.length === 1 ? fabrics[0].name : null)
-  const required = fabricRequired({ orderQty: toNum(orderQty), fabricPerPiece: toNum(fpp) })
+  const fabric = fabricPick && fabrics.some((f) => f.name.toLowerCase() === fabricPick.toLowerCase())
+    ? fabricPick
+    : fabrics.length === 1
+      ? fabrics[0].name
+      : null
 
-  // Available pieces of the chosen fabric, grouped by inward
-  const groups = useMemo(
-    () =>
-      fabric
-        ? db.inwards
-            .filter((i) => i.measure === measure && i.fabric.trim().toLowerCase() === fabric.toLowerCase())
-            .map((inward) => ({ inward, pieces: inward.pieces.filter((p) => !p.usedIn) }))
-            .filter((g) => g.pieces.length > 0)
-        : [],
-    [db.inwards, measure, fabric],
-  )
-  const selected = useMemo(() => {
-    const out: { inward: Inward; piece: Piece; key: string }[] = []
-    for (const g of groups) for (const p of g.pieces) if (sel.includes(pieceKey(g.inward.id, p.id))) out.push({ inward: g.inward, piece: p, key: pieceKey(g.inward.id, p.id) })
+  const selectedFabric = fabrics.find((f) => f.name.toLowerCase() === fabric?.toLowerCase()) ?? null
+
+  // Available pieces of the chosen fabric, grouped by inward, oldest inward first then Sl No
+  const groups = useMemo(() => {
+    if (!fabric) return []
+    const out: { inward: Inward; pieces: { piece: Piece; avail: number; used: number; rate: number }[] }[] = []
+    const sortedInwards = [...db.inwards].sort(
+      (a, b) => inwardDate(a).localeCompare(inwardDate(b)) || a.createdAt.localeCompare(b.createdAt),
+    )
+    for (const inw of sortedInwards) {
+      if (inwardUnit(inw) !== measure) continue
+      const pcs = [...inw.pieces]
+        .sort((a, b) => a.sno - b.sno)
+        .filter((pc) => inwardFabricOfPiece(inw, pc).name.trim().toLowerCase() === fabric.toLowerCase() && pieceAvailable(pc) > 0.004)
+        .map((piece) => ({
+          piece,
+          avail: pieceAvailable(piece),
+          used: pieceUsed(piece),
+          rate: inwardFabricOfPiece(inw, piece).price || piece.rate,
+        }))
+      if (pcs.length > 0) out.push({ inward: inw, pieces: pcs })
+    }
     return out
-  }, [groups, sel])
-  const t = totals(selected.map((s) => s.piece))
+  }, [db.inwards, measure, fabric])
+
+  // Flat list of pieces in FIFO order for autoTake
+  const fifoPieces = useMemo(
+    () =>
+      groups.flatMap((g) =>
+        g.pieces.map((x) => ({
+          key: pieceKey(g.inward.id, x.piece.id),
+          inward: g.inward,
+          piece: x.piece,
+          avail: x.avail,
+          rate: x.rate,
+          id: pieceKey(g.inward.id, x.piece.id),
+          qty: x.piece.qty,
+          usedQty: x.used,
+        })),
+      ),
+    [groups],
+  )
+
+  const selected = useMemo(() => {
+    const out: { inward: Inward; piece: Piece; avail: number; rate: number; takeQty: number; key: string }[] = []
+    for (const g of groups) {
+      for (const x of g.pieces) {
+        const key = pieceKey(g.inward.id, x.piece.id)
+        const takeQty = round2(toNum(takeMap[key] ?? ''))
+        if (takeQty > 0) out.push({ inward: g.inward, piece: x.piece, avail: x.avail, rate: x.rate, takeQty, key })
+      }
+    }
+    return out
+  }, [groups, takeMap])
+
+  const t = totals(selected.map((s) => ({ qty: s.takeQty, rate: s.rate })))
   const u = measure === 'kg' ? 'kg' : 'm'
-  const bomSum = round2(bom.reduce((s, b) => s + toNum(b.amount), 0))
+  const bomPc = bomPerPiece(fromBomDraft(bom))
+  const pickedStyle = db.styles.find((x) => x.id === style.masterId)
+  const groupAvgCons =
+    sizeGroups.length > 0 && sizeGroups.some((g) => g.fabricPerPiece > 0)
+      ? sizeGroups.filter((g) => g.fabricPerPiece > 0).reduce((s, g) => s + g.fabricPerPiece, 0) /
+        sizeGroups.filter((g) => g.fabricPerPiece > 0).length
+      : 0
+  const estConsumption = groupAvgCons > 0 ? groupAvgCons : styleConsumptionForMethod(pickedStyle, manufacturingMethod)
+  const estPieces = estimatePieces(t.qty, estConsumption)
+  const chargesPc = processChargesSummary({ charges: fromChargesDraft(charges), processCharges, measure }, estPieces, t.qty).perPiece
+
+  const applyTakeTarget = (raw: string) => {
+    setTakeTarget(raw)
+    setErrors((e) => ({ ...e, pieces: '' }))
+    const want = toNum(raw)
+    if (!(want > 0)) {
+      setTakeMap({})
+      return
+    }
+    const picks = autoTake(fifoPieces, want)
+    const next: Record<string, string> = {}
+    for (const pk of picks) next[pk.pieceId] = String(pk.qty)
+    setTakeMap(next)
+  }
+
+  const updateMapAndTarget = (nextMap: Record<string, string>) => {
+    setTakeMap(nextMap)
+    setErrors((e) => ({ ...e, pieces: '' }))
+    const sum = round2(Object.values(nextMap).reduce((s, v) => s + toNum(v), 0))
+    setTakeTarget(sum > 0 ? String(sum) : '')
+  }
+
+  const setPieceTake = (key: string, val: string, avail: number) => {
+    const n = toNum(val)
+    const clamped = n > avail ? String(avail) : val
+    const nextMap = { ...takeMap, [key]: clamped }
+    if (!clamped || toNum(clamped) <= 0) delete nextMap[key]
+    updateMapAndTarget(nextMap)
+  }
+
+  const togglePiece = (key: string, avail: number) => {
+    const nextMap = { ...takeMap }
+    if (toNum(nextMap[key] ?? '') > 0) delete nextMap[key]
+    else nextMap[key] = String(avail)
+    updateMapAndTarget(nextMap)
+  }
+
+  // Step 2: Style lists (styles of chosen fabric first, plus search)
+  const masterList = useMemo(() => {
+    const q = styleSearch.trim().toLowerCase()
+    const fabLow = fabric?.trim().toLowerCase() ?? ''
+    return [...db.styles]
+      .filter((s) => {
+        if (!q) return true
+        return [s.styleName, s.styleNo, s.styleNoRevised, s.product, s.fabric, s.pattern, s.status].some((v) => v.toLowerCase().includes(q))
+      })
+      .sort((a, b) => {
+        const aMatch = fabLow && a.fabric.trim().toLowerCase() === fabLow ? 0 : 1
+        const bMatch = fabLow && b.fabric.trim().toLowerCase() === fabLow ? 0 : 1
+        return aMatch - bMatch || Number(isStopped(a.status)) - Number(isStopped(b.status)) || currentCode(a).localeCompare(currentCode(b), undefined, { numeric: true })
+      })
+  }, [db.styles, fabric, styleSearch])
+
+  const matchingFabricStyles = useMemo(
+    () => (fabric ? masterList.filter((s) => s.fabric.trim().toLowerCase() === fabric.trim().toLowerCase()) : []),
+    [masterList, fabric],
+  )
+  const otherStyles = useMemo(
+    () => (fabric ? masterList.filter((s) => s.fabric.trim().toLowerCase() !== fabric.trim().toLowerCase()) : masterList),
+    [masterList, fabric],
+  )
+
+  const picked = db.styles.find((x) => x.id === style.masterId)
+
+  const pickMasterStyle = (stId: string) => {
+    const st = db.styles.find((x) => x.id === stId)
+    if (!st) {
+      setStyle((s) => ({ ...s, masterId: undefined }))
+      return
+    }
+    const method = st.defaultMethod ?? manufacturingMethod
+    setManufacturingMethod(method)
+    setStyle((s) => ({
+      ...s,
+      masterId: st.id,
+      styleName: st.styleName,
+      styleId: currentCode(st),
+      product: st.product,
+      sleeves: st.sleeves,
+      status: st.status,
+      pattern: st.pattern,
+      boxMode: st.boxMode || s.boxMode,
+      fabric: st.fabric || s.fabric,
+      colour: st.colour || s.colour,
+      gsm: st.gsm || s.gsm,
+      width: st.width || s.width,
+    }))
+    setSizeGroups(st.sizeGroups ? st.sizeGroups.map((g) => ({ ...g, id: uid() })) : [])
+    if (st.applicableUnits?.length) setUnits(st.applicableUnits)
+    // Copy BOM & Charges from the style for this production only
+    setBom(toBomDraft(st.bom ?? []).map((b) => ({ ...b, id: uid() })))
+    setCharges(toChargesDraft(st.charges ?? emptyCharges()))
+    setProcessCharges(st.processCharges?.length ? structuredClone(st.processCharges) : emptyProcessCharges(st.charges))
+    setErrors({})
+  }
+
   const used = db.productions.map((p) => p.style)
   const opts = {
     styleName: withUsed([], used.map((x) => x.styleName)),
@@ -118,17 +322,13 @@ export default function ProductionNew() {
     status: withUsed(STYLE_STATUSES, used.map((x) => x.status)),
     sleeves: withUsed(SLEEVES, used.map((x) => x.sleeves)),
     boxMode: withUsed(['10', '12', '20', '24', '25', '50'], used.map((x) => x.boxMode)),
-    fabric: withUsed([], [...db.inwards.map((i) => i.fabric), ...used.map((x) => x.fabric)]),
+    fabric: withUsed([], [...db.inwards.flatMap((i) => (i.fabrics ?? []).map((x) => x.name)), ...used.map((x) => x.fabric)]),
+    colour: withUsed(COLOURS, used.map((x) => x.colour)),
+    gsm: withUsed([], used.map((x) => x.gsm)),
+    width: withUsed([], used.map((x) => x.width)),
     pattern: withUsed([], [...db.styles.map((x) => x.pattern), ...used.map((x) => x.pattern)]),
   }
-  const bomItems = withUsed(BOM_ITEMS, db.productions.flatMap((p) => p.bom.map((b) => b.item)))
-  const masterList = [...db.styles].sort(
-    (a, b) => Number(isStopped(a.status)) - Number(isStopped(b.status)) || currentCode(a).localeCompare(currentCode(b), undefined, { numeric: true }),
-  )
-  const picked = db.styles.find((x) => x.id === style.masterId)
-  const bomUnits = withUsed(BOM_UNITS, db.productions.flatMap((p) => p.bom.map((b) => b.unit)))
 
-  const toggle = (k: string) => setSel((s) => (s.includes(k) ? s.filter((x) => x !== k) : [...s, k]))
   const setS = (k: keyof StyleDetails, v: string) => {
     setStyle((s) => ({ ...s, [k]: v, ...(k === 'styleId' || k === 'styleName' ? { masterId: undefined } : {}) }))
     setErrors((e) => ({ ...e, [k]: '' }))
@@ -136,36 +336,92 @@ export default function ProductionNew() {
 
   const next = () => {
     if (step === 0) {
-      const e: Record<string, string> = {}
-      if (!style.styleName.trim()) e.styleName = 'Enter the style name'
-      const oq = toNum(orderQty)
-      if (!(oq > 0) || !Number.isInteger(oq)) e.orderQty = 'Enter the order qty (whole pieces)'
-      if (Object.keys(e).length) return setErrors(e)
+      if (!fabric) return setErrors({ fabric: 'Choose a fabric' })
     }
     if (step === 1) {
-      if (selected.length === 0) return setErrors({ pieces: 'Tick at least one lump or roll' })
-      if (!fabricTouched) setStyle((s) => ({ ...s, fabric: fabric ?? '' }))
+      if (selected.length === 0) return setErrors({ pieces: 'Enter a quantity to take or select at least one piece' })
+      const over = selected.find((s) => s.takeQty > s.avail + 0.004)
+      if (over) return setErrors({ pieces: `Can’t take more than ${qty(over.avail, measure)} from piece #${over.piece.sno}` })
+      if (!fabricTouched && !style.fabric.trim()) setStyle((s) => ({ ...s, fabric: fabric ?? '' }))
     }
-    if (step === 2 && bom.some((b) => !b.item.trim() && (b.qty || b.amount))) return setErrors({ bom: 'Every BOM row needs an item name' })
+    if (step === 2) {
+      const e: Record<string, string> = {}
+      if (!style.styleName.trim()) e.styleName = 'Enter the style name'
+      if (Object.keys(e).length) return setErrors(e)
+    }
+    if (step === 3 && bom.some((b) => !b.item.trim() && (toNum(b.qtyPerPiece) > 0 || toNum(b.rate) > 0))) {
+      return setErrors({ bom: 'Every BOM row needs an item name' })
+    }
+    if (step === 3) {
+      const badCharge = processCharges.find(
+        (pc) => pc.enabled && pc.rate > 0 && ((pc.basis === 'per_kg' && measure !== 'kg') || (pc.basis === 'per_m' && measure !== 'm')),
+      )
+      if (badCharge) {
+        return setErrors({ charges: `Cannot mix ${badCharge.basis === 'per_kg' ? 'Per KG' : 'Per Meter'} charge with a ${measureName(measure)} production.` })
+      }
+    }
     setErrors({})
     setStep(step + 1)
     window.scrollTo({ top: 0 })
   }
 
   const save = () => {
+    if (!fabric) {
+      setErrors({ fabric: 'Choose a fabric' })
+      setStep(0)
+      window.scrollTo({ top: 0 })
+      return
+    }
+    if (selected.length === 0) {
+      setErrors({ pieces: 'Enter a quantity to take or select at least one piece' })
+      setStep(1)
+      window.scrollTo({ top: 0 })
+      return
+    }
+    const over = selected.find((s) => s.takeQty > s.avail + 0.004)
+    if (over) {
+      setErrors({ pieces: `Can’t take more than ${qty(over.avail, measure)} from piece #${over.piece.sno}` })
+      setStep(1)
+      window.scrollTo({ top: 0 })
+      return
+    }
+    if (!style.styleName.trim()) {
+      setErrors({ styleName: 'Enter the style name' })
+      setStep(2)
+      window.scrollTo({ top: 0 })
+      return
+    }
+    if (bom.some((b) => !b.item.trim() && (toNum(b.qtyPerPiece) > 0 || toNum(b.rate) > 0))) {
+      setErrors({ bom: 'Every BOM row needs an item name' })
+      setStep(3)
+      window.scrollTo({ top: 0 })
+      return
+    }
+    const badCharge = processCharges.find(
+      (pc) => pc.enabled && pc.rate > 0 && ((pc.basis === 'per_kg' && measure !== 'kg') || (pc.basis === 'per_m' && measure !== 'm')),
+    )
+    if (badCharge) {
+      setErrors({ charges: `Cannot mix ${badCharge.basis === 'per_kg' ? 'Per KG' : 'Per Meter'} charge with a ${measureName(measure)} production.` })
+      setStep(3)
+      window.scrollTo({ top: 0 })
+      return
+    }
+
     let made: { id: string; no: string; miId: string } | null = null
     const ok = run(() => {
       const p = createProduction({
+        no: prodNo.trim() || undefined,
+        productionType,
+        manufacturingMethod,
+        colour: style.colour?.trim(),
+        sizeGroups,
         measure,
-        pieceRefs: selected.map((s) => ({ inwardId: s.inward.id, pieceId: s.piece.id })),
+        takes: selected.map((s) => ({ inwardId: s.inward.id, pieceId: s.piece.id, qty: s.takeQty })),
         style: { ...style, styleName: style.styleName.trim(), styleId: style.styleId.trim() },
-        bom: bom
-          .filter((b) => b.item.trim())
-          .map((b) => ({ item: b.item.trim(), qty: toNum(b.qty), unit: b.unit, amount: toNum(b.amount) })),
-        units,
-        orderQty: toNum(orderQty),
-        fabricPerPiece: toNum(fpp),
+        bom: fromBomDraft(bom),
         charges: fromChargesDraft(charges),
+        processCharges,
+        units,
       })
       made = { id: p.id, no: p.no, miId: p.miId }
     })
@@ -188,245 +444,222 @@ export default function ProductionNew() {
           <p className="mt-3 text-sm text-slate-600">
             It becomes <b>{created.miId}/1</b> when sent to the first unit, <b>{created.miId}/2</b> for the next unit, and so on.
           </p>
-          <p className="mt-2 text-sm text-slate-500">The selected pieces are now “Used in {created.no}” and have left Stock.</p>
+          <p className="mt-2 text-sm text-slate-500">The taken fabric has been deducted from Fabric Master (Stock).</p>
           <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
             <Button size="lg" onClick={() => setSendOpen(true)}>
               Send to a unit
             </Button>
-            <Link to={`/productions/${created.id}`}>
+            <Link to={`/production/${created.id}`}>
               <Button size="lg" variant="secondary" full>
                 Open production
               </Button>
             </Link>
           </div>
         </div>
-        <SendModal productionId={sendOpen ? created.id : null} onClose={() => setSendOpen(false)} onSent={() => navigate(`/productions/${created.id}`)} />
+        <SendModal productionId={sendOpen ? created.id : null} onClose={() => setSendOpen(false)} onSent={() => navigate(`/production/${created.id}`)} />
       </>
     )
 
   return (
     <>
-      <BackLink to="/productions" label="Productions" />
-      <PageTitle title="New Production" sub={`${nextProductionNo(db)} · step ${step + 1} of 4`} />
-      <StepBar step={step} onGo={setStep} />
+      <BackLink to="/production" label="Production" />
+      <PageTitle title="New Production" sub={`${prodNo.trim() || nextProductionNo(db)} · step ${step + 1} of ${STEPS.length}`} />
+      <StepBar
+        step={step}
+        onGo={(i) => {
+          if (i === 2 && !fabricTouched && !style.fabric.trim() && fabric) {
+            setStyle((s) => ({ ...s, fabric }))
+          }
+          setErrors({})
+          setStep(i)
+          window.scrollTo({ top: 0 })
+        }}
+      />
 
-      {/* ---------- 1 Style & Order ---------- */}
+      {/* ---------- 1 Fabric ---------- */}
       {step === 0 && (
-        <div className="space-y-4">
-        <Card title="Style details">
-          <Field label="Pick from Product Master" className="mb-4">
-            <Select
-              value={style.masterId ?? ''}
-              onChange={(e) => {
-                const st = db.styles.find((x) => x.id === e.target.value)
-                if (!st) return setStyle((s) => ({ ...s, masterId: undefined }))
-                setStyle((s) => ({
-                  ...s,
-                  masterId: st.id,
-                  styleName: st.styleName,
-                  styleId: currentCode(st),
-                  product: st.product,
-                  sleeves: st.sleeves,
-                  status: st.status,
-                  pattern: st.pattern,
-                  boxMode: st.boxMode || s.boxMode,
-                  fabric: st.fabric || s.fabric,
-                }))
-                if (st.fabricPerPiece) {
-                  setFpp(String(st.fabricPerPiece))
-                  const m = st.fabricPerPieceUnit ?? 'kg'
-                  if (m !== measure) {
-                    setMeasure(m)
-                    setFabricPick(null)
-                    setSel([])
-                  }
-                }
-                setErrors({})
-              }}
-            >
-              <option value="">— Choose a style (or type below) —</option>
-              {masterList.map((st) => (
-                <option key={st.id} value={st.id}>
-                  {currentCode(st)} · {st.product} · {st.sleeves} · {st.fabric} · {st.pattern}
-                  {isStopped(st.status) ? ` (${st.status})` : ''}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          {picked && isStopped(picked.status) && (
-            <p className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
-              ⚠ {currentCode(picked)} is marked <b>{picked.status}</b> in the Product Master. Check before making it again.
-            </p>
-          )}
-          <p className="mb-4 text-sm text-slate-500">Type your own, or tap ▾ to pick from the list.</p>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {(
-              [
-                ['styleName', 'Style Name', 'e.g. Rock Star'],
-                ['styleId', 'Style ID', 'e.g. T 304'],
-                ['product', 'Product', 'e.g. Cargo Shorts'],
-                ['gender', 'Gender', 'e.g. Men'],
-                ['model', 'Model', 'e.g. Regular'],
-                ['status', 'Status', 'e.g. Regular'],
-                ['sleeves', 'Sleeves', 'e.g. Half'],
-                ['boxMode', 'Box Mode (pieces per box)', 'e.g. 20'],
-                ['fabric', 'Fabric', ''],
-                ['pattern', 'Pattern / Style', 'e.g. Chest printing'],
-              ] as [Exclude<keyof StyleDetails, 'masterId'>, string, string][]
-            ).map(([k, label, ph]) => (
-              <Field key={k} label={label} required={k === 'styleName'} error={errors[k]}>
-                <Combo
-                  value={style[k] ?? ''}
-                  options={opts[k]}
-                  placeholder={ph}
-                  numeric={k === 'boxMode'}
-                  onValue={(v) => {
-                    if (k === 'fabric') setFabricTouched(true)
-                    setS(k, v)
-                  }}
-                />
-              </Field>
-            ))}
+        <Card title="Choose production type & fabric">
+          <div className="mb-4">
+            <p className="mb-2 text-sm font-medium text-slate-700">Production Type</p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Production Type">
+              {PRODUCTION_TYPES.map((pt) => {
+                const on = productionType === pt.id
+                return (
+                  <button
+                    key={pt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    onClick={() => selectProductionType(pt.id)}
+                    className={cx(
+                      'block min-h-14 rounded-lg border px-3 py-2.5 text-left transition',
+                      on ? 'border-indigo-500 bg-indigo-50 ring-2 ring-indigo-200' : 'border-slate-200 hover:border-indigo-300',
+                    )}
+                  >
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900">{pt.label}</span>
+                      <Badge tone={pt.id === 'woven' ? 'amber' : 'indigo'}>{pt.measureLabel}</Badge>
+                    </span>
+                    <span className="mt-0.5 block text-xs text-slate-500">{pt.subtitle}</span>
+                  </button>
+                )
+              })}
+            </div>
           </div>
-        </Card>
-        <Card title="Order">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <Field label="Order Qty (pieces)" required error={errors.orderQty}>
-              <NumInput
-                inputMode="numeric"
-                value={orderQty}
-                placeholder="e.g. 1000"
-                onValue={(v) => {
-                  setOrderQty(v.replace('.', ''))
-                  setErrors((e) => ({ ...e, orderQty: '' }))
-                }}
-              />
+
+          <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="Production ID">
+              <Input value={prodNo} onChange={(e) => setProdNo(e.target.value)} placeholder={nextProductionNo(db)} />
             </Field>
             <Field label="Unit">
               <Segmented
-                className="flex w-full"
                 value={measure}
                 onChange={(m) => {
                   if (m === measure) return
                   setMeasure(m)
                   setFabricPick(null)
-                  setSel([])
+                  setTakeTarget('')
+                  setTakeMap({})
+                  setErrors({})
+                  if (!fabricTouched && !style.masterId) setStyle((s) => ({ ...s, fabric: '' }))
                 }}
                 options={[
-                  { value: 'kg', label: 'Kg' },
-                  { value: 'm', label: 'Metre' },
+                  { value: 'kg', label: 'Kgs' },
+                  { value: 'm', label: 'Meters' },
                 ]}
               />
             </Field>
-            <Field label={`Fabric per piece (${u})`}>
-              <NumInput value={fpp} onValue={setFpp} placeholder="e.g. 0.5" />
-            </Field>
           </div>
-          <div className="mt-4 rounded-lg bg-indigo-50 p-4">
-            <p className="text-sm font-medium text-indigo-900">Fabric Required = Order Qty × Fabric per piece</p>
-            <p className="mt-1 text-2xl font-bold text-indigo-950">
-              {required > 0 ? (
-                <>
-                  {num(toNum(orderQty))} × {num(toNum(fpp))} = {qty(required, measure)}
-                </>
-              ) : (
-                <span className="text-base font-medium text-indigo-900/70">Enter the order qty and fabric per piece</span>
-              )}
-            </p>
-          </div>
+
+          {fabrics.length > 0 ? (
+            <div>
+              <p className="mb-2 text-sm font-medium text-slate-700">Fabric</p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Fabric">
+                {fabrics.map((f) => {
+                  const on = fabric?.toLowerCase() === f.name.toLowerCase()
+                  return (
+                    <button
+                      key={f.name}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      onClick={() => {
+                        setErrors({})
+                        if (on) return
+                        setFabricPick(f.name)
+                        setTakeTarget('')
+                        setTakeMap({})
+                        if (!fabricTouched && !style.masterId) setStyle((s) => ({ ...s, fabric: '' }))
+                      }}
+                      className={cx(
+                        'block min-h-14 rounded-lg border px-3 py-2 text-left',
+                        on ? 'border-indigo-500 bg-indigo-50 ring-2 ring-indigo-200' : 'border-slate-200 hover:border-indigo-300',
+                      )}
+                    >
+                      <span className="flex items-baseline justify-between gap-3">
+                        <span className="min-w-0 truncate font-semibold text-slate-900">{f.name}</span>
+                        <span className="shrink-0 font-bold text-emerald-700">
+                          {qty(f.qty, measure)} <span className="text-xs font-medium text-slate-500">left</span>
+                        </span>
+                      </span>
+                      <span className="block text-xs text-slate-500">
+                        {f.pieces} pieces · {f.inwards} inward{f.inwards === 1 ? '' : 's'}
+                      </span>
+                      {f.used > 0 && (
+                        <span className="block text-xs text-slate-500">
+                          {qty(f.received, measure)} received · {qty(f.used, measure)} used in {f.uses.length} production{f.uses.length === 1 ? '' : 's'}
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          ) : (
+            <EmptyState title={`No ${measureName(measure)} pieces in stock`} text="Add an inward first." />
+          )}
+          {errors.fabric && <p className="mt-3 text-sm text-red-600">{errors.fabric}</p>}
         </Card>
-        </div>
       )}
 
-      {/* ---------- 2 Fabric ---------- */}
+      {/* ---------- 2 Quantity ---------- */}
       {step === 1 && (
         <div className="grid gap-4 lg:grid-cols-[1fr_24rem] lg:items-start">
-          <Card title="Select lumps / rolls">
-            <RequiredStrip required={required} selected={t.qty} measure={measure} />
-            {picked && picked.fabric && fabric && picked.fabric.trim().toLowerCase() !== fabric.trim().toLowerCase() && (
-              <p className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
-                ⚠ Product Master says fabric <b>{picked.fabric}</b>, but you chose <b>{fabric}</b> pieces.
-              </p>
-            )}
-            {fabrics.length > 0 && (
-              <div className="mb-4">
-                <p className="mb-2 text-sm font-medium text-slate-700">Fabric</p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Fabric">
-                  {fabrics.map((f) => {
-                    const on = fabric?.toLowerCase() === f.name.toLowerCase()
-                    return (
-                      <button
-                        key={f.name}
-                        type="button"
-                        role="radio"
-                        aria-checked={on}
-                        onClick={() => {
-                          if (on) return
-                          setFabricPick(f.name)
-                          setSel([])
-                        }}
-                        className={cx(
-                          'block min-h-14 rounded-lg border px-3 py-2 text-left',
-                          on ? 'border-indigo-500 bg-indigo-50 ring-2 ring-indigo-200' : 'border-slate-200 hover:border-indigo-300',
-                        )}
-                      >
-                        <span className="flex items-baseline justify-between gap-3">
-                          <span className="min-w-0 truncate font-semibold text-slate-900">{f.name}</span>
-                          <span className="shrink-0 font-bold text-emerald-700">
-                            {qty(f.qty, measure)} <span className="text-xs font-medium text-slate-500">left</span>
-                          </span>
-                        </span>
-                        <span className="block text-xs text-slate-500">
-                          {f.pieces} pieces · {f.inwards} inward{f.inwards === 1 ? '' : 's'}
-                        </span>
-                        {f.used > 0 && (
-                          <span className="block text-xs text-slate-500">
-                            {qty(f.received, measure)} received · {qty(f.used, measure)} used in {f.uses.length} production{f.uses.length === 1 ? '' : 's'}
-                          </span>
-                        )}
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-            {fabrics.length === 0 ? (
-              <EmptyState title={`No ${measureName(measure)} pieces in stock`} text="Add an inward first." />
-            ) : !fabric ? (
-              <p className="rounded-lg bg-slate-50 p-4 text-center text-sm text-slate-600">Choose a fabric to see its lumps and rolls from all inwards.</p>
+          <Card
+            title={`Choose quantity${fabric ? ` · ${fabric}` : ''}`}
+            action={selectedFabric && <Badge tone="green">{qty(selectedFabric.qty, measure)} left</Badge>}
+          >
+            <div className="mb-4 flex flex-wrap items-end gap-4">
+              <Field label={`Quantity to take (${u})`} className="min-w-44 flex-1 sm:max-w-xs">
+                <NumInput value={takeTarget} onValue={applyTakeTarget} placeholder="e.g. 250" />
+              </Field>
+              {selectedFabric && (
+                <p className="pb-2 text-xs text-slate-500">
+                  Oldest inward first · {selectedFabric.pieces} piece{selectedFabric.pieces === 1 ? '' : 's'} across {selectedFabric.inwards} inward
+                  {selectedFabric.inwards === 1 ? '' : 's'}
+                </p>
+              )}
+            </div>
+
+            {groups.length === 0 ? (
+              <EmptyState title="No pieces available" text="Go back and choose another fabric." />
             ) : (
               <div className="space-y-4">
                 {groups.map(({ inward, pieces }) => {
-                  const keys = pieces.map((p) => pieceKey(inward.id, p.id))
-                  const all = keys.every((k) => sel.includes(k))
+                  const allTaken = pieces.every((x) => toNum(takeMap[pieceKey(inward.id, x.piece.id)] ?? '') > 0)
                   return (
                     <div key={inward.id} className="rounded-lg border border-slate-200">
                       <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2">
                         <div className="min-w-0 text-sm">
                           <span className="font-semibold text-slate-900">{inward.supplier}</span>
                           <span className="text-slate-500"> · {inward.no}</span>
-                          <span className="block text-xs text-slate-500">Inward {fmtDate(inward.date)}</span>
+                          <span className="block text-xs text-slate-500">GRD {fmtDate(inwardDate(inward))}</span>
                         </div>
                         <button
                           type="button"
                           className="min-h-11 shrink-0 rounded-lg px-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
-                          onClick={() => setSel((s) => (all ? s.filter((k) => !keys.includes(k)) : [...new Set([...s, ...keys])]))}
+                          onClick={() => {
+                            const nextMap = { ...takeMap }
+                            for (const x of pieces) {
+                              const k = pieceKey(inward.id, x.piece.id)
+                              if (allTaken) delete nextMap[k]
+                              else nextMap[k] = String(x.avail)
+                            }
+                            updateMapAndTarget(nextMap)
+                          }}
                         >
-                          {all ? 'Untick all' : 'Tick all'}
+                          {allTaken ? 'Untick all' : 'Tick all'}
                         </button>
                       </div>
                       <ul className="divide-y divide-slate-100">
-                        {pieces.map((p) => {
-                          const k = pieceKey(inward.id, p.id)
+                        {pieces.map((x) => {
+                          const k = pieceKey(inward.id, x.piece.id)
+                          const val = takeMap[k] ?? ''
+                          const active = toNum(val) > 0
                           return (
-                            <li key={p.id}>
-                              <label className={cx('flex min-h-12 cursor-pointer items-center gap-3 px-3 py-2', sel.includes(k) && 'bg-indigo-50/60')}>
-                                <input type="checkbox" className="size-5 shrink-0" checked={sel.includes(k)} onChange={() => toggle(k)} />
-                                <span className="w-6 text-xs text-slate-400">{p.sno}</span>
-                                <span className="w-12 text-sm">{p.type}</span>
-                                <span className="flex-1 text-sm font-semibold">{qty(p.qty, measure)}</span>
-                                <span className="text-sm text-slate-500">@ {money(p.rate)}</span>
+                            <li key={x.piece.id} className={cx('flex flex-wrap items-center gap-2 px-3 py-2', active && 'bg-indigo-50/60')}>
+                              <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                                <input type="checkbox" className="size-5 shrink-0" checked={active} onChange={() => togglePiece(k, x.avail)} />
+                                <span className="w-5 text-xs text-slate-400">{x.piece.sno}</span>
+                                <span className="w-11 text-sm">{x.piece.type}</span>
+                                <div className="min-w-0 flex-1">
+                                  <span className="text-sm font-semibold text-slate-900">{qty(x.avail, measure)}</span>
+                                  {x.used > 0.004 && <span className="ml-1.5 text-xs text-amber-700">(of {qty(x.piece.qty, measure)})</span>}
+                                  <span className="ml-2 text-xs text-slate-500">@ {money(x.rate)}</span>
+                                  {x.piece.remarks && <span className="block text-xs text-slate-500">{x.piece.remarks}</span>}
+                                </div>
                               </label>
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-medium text-slate-500">Take</span>
+                                <NumInput
+                                  aria-label={`Take qty from piece ${x.piece.sno}`}
+                                  value={val}
+                                  placeholder="0"
+                                  onValue={(v) => setPieceTake(k, v, x.avail)}
+                                  className="!min-h-9 !w-20 bg-white px-2 text-right text-sm font-semibold"
+                                />
+                                <span className="text-xs text-slate-500">{u}</span>
+                              </div>
                             </li>
                           )
                         })}
@@ -441,23 +674,25 @@ export default function ProductionNew() {
 
           <Card title={`Selected (${selected.length})`} className="lg:sticky lg:top-6">
             {selected.length === 0 ? (
-              <p className="text-sm text-slate-500">Tick pieces from any inwards.</p>
+              <p className="text-sm text-slate-500">Enter a quantity to take above, or adjust individual pieces.</p>
             ) : (
               <ul className="divide-y divide-slate-100">
-                {selected.map(({ inward, piece, key }) => (
+                {selected.map(({ inward, piece, takeQty, rate, key }) => (
                   <li key={key} className="flex items-center gap-2 py-2 text-sm">
                     <div className="min-w-0 flex-1">
                       <div className="truncate font-medium">
-                        {inward.supplier} · {piece.type}
+                        {inward.supplier} · {piece.type} #{piece.sno}
                       </div>
                       <div className="text-slate-500">
-                        {num(piece.qty)} {u} × {money(piece.rate)} = <span className="font-semibold text-slate-800">{money(piece.qty * piece.rate)}</span>
+                        <b>{num(takeQty)}</b>
+                        {takeQty < piece.qty ? ` of ${num(piece.qty)}` : ''} {u} × {money(rate)} ={' '}
+                        <span className="font-semibold text-slate-800">{money(round2(takeQty * rate))}</span>
                       </div>
                     </div>
                     <button
                       type="button"
                       aria-label="Remove"
-                      onClick={() => toggle(key)}
+                      onClick={() => setPieceTake(key, '', piece.qty)}
                       className="grid size-11 shrink-0 place-items-center rounded-lg text-xl text-slate-400 hover:bg-red-50 hover:text-red-600"
                     >
                       ×
@@ -478,62 +713,215 @@ export default function ProductionNew() {
         </div>
       )}
 
-      {/* ---------- 3 BOM ---------- */}
+      {/* ---------- 3 Style ---------- */}
       {step === 2 && (
-        <Card title="Bill of Materials">
-          {bom.length === 0 && <p className="mb-3 text-sm text-slate-500">No items yet. Add buttons, thread, labels…</p>}
-          <div className="space-y-3">
-            {bom.map((b, i) => {
-              const upd = (patch: Partial<BomDraft>) => setBom((rows) => rows.map((r) => (r.id === b.id ? { ...r, ...patch } : r)))
-              return (
-                <div key={b.id} className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 p-3 md:grid-cols-[2fr_1fr_1fr_1fr_2.75rem] md:items-end md:border-0 md:p-0">
-                  <Field label="Item" className="col-span-2 md:col-span-1">
-                    <Combo value={b.item} options={bomItems} onValue={(v) => upd({ item: v })} placeholder={`Item ${i + 1}`} />
-                  </Field>
-                  <Field label="Qty">
-                    <NumInput value={b.qty} onValue={(v) => upd({ qty: v })} />
-                  </Field>
-                  <Field label="Unit">
-                    <Combo value={b.unit} options={bomUnits} onValue={(v) => upd({ unit: v })} />
-                  </Field>
-                  <Field label="Amount ₹">
-                    <NumInput value={b.amount} onValue={(v) => upd({ amount: v })} />
-                  </Field>
-                  <div className="flex items-end justify-end">
-                    <Button variant="danger" aria-label={`Remove item ${i + 1}`} className="w-full md:w-11 md:px-0" onClick={() => setBom((rows) => rows.filter((r) => r.id !== b.id))}>
-                      <span className="md:hidden">Remove</span>
-                      <span className="hidden text-xl md:inline">×</span>
-                    </Button>
-                  </div>
+        <div className="space-y-4">
+          <Card title="Pick style from Product Master">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label="Search styles">
+                <Input
+                  value={styleSearch}
+                  onChange={(e) => setStyleSearch(e.target.value)}
+                  placeholder="Search style no, pattern, fabric…"
+                />
+              </Field>
+              <Field label={`Style (${fabric ? `${fabric} shown first` : 'all fabrics'})`}>
+                <Select value={style.masterId ?? ''} onChange={(e) => pickMasterStyle(e.target.value)}>
+                  <option value="">— Choose a style (or type below) —</option>
+                  {matchingFabricStyles.length > 0 && (
+                    <optgroup label={`${fabric} styles (${matchingFabricStyles.length})`}>
+                      {matchingFabricStyles.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {currentCode(st)} · {st.product} · {st.sleeves} · {st.pattern}
+                          {isStopped(st.status) ? ` (${st.status})` : ''}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {otherStyles.length > 0 && (
+                    <optgroup label={matchingFabricStyles.length > 0 ? 'Other styles' : 'All styles'}>
+                      {otherStyles.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {currentCode(st)} · {st.fabric} · {st.product} · {st.pattern}
+                          {isStopped(st.status) ? ` (${st.status})` : ''}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </Select>
+              </Field>
+            </div>
+
+            {matchingFabricStyles.length > 0 && (
+              <div className="mt-3">
+                <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  {fabric} styles (tap to pick &amp; fill BOM + charges)
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {matchingFabricStyles.slice(0, 8).map((st) => {
+                    const active = style.masterId === st.id
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => pickMasterStyle(st.id)}
+                        className={cx(
+                          'rounded-lg border px-3 py-1.5 text-left text-xs font-semibold transition',
+                          active ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-slate-200 bg-white text-slate-800 hover:border-indigo-300',
+                        )}
+                      >
+                        {currentCode(st)}
+                        <span className={cx('ml-1 font-normal', active ? 'text-indigo-100' : 'text-slate-500')}>· {st.pattern || st.product}</span>
+                        {isStopped(st.status) && <span className="ml-1 opacity-75">({st.status})</span>}
+                      </button>
+                    )
+                  })}
                 </div>
-              )
-            })}
-          </div>
-          {errors.bom && <p className="mt-2 text-sm text-red-600">{errors.bom}</p>}
-          <Button
-            variant="secondary"
-            full
-            className="mt-3 border-dashed"
-            onClick={() => setBom((rows) => [...rows, { id: uid(), item: '', qty: '', unit: 'pcs', amount: '' }])}
-          >
-            + Add item
-          </Button>
-          <div className="mt-4 flex items-center justify-between rounded-lg bg-indigo-50 p-3">
-            <span className="text-sm font-medium text-indigo-900">BOM Total</span>
-            <span className="text-lg font-bold text-indigo-950">{money(bomSum)}</span>
-          </div>
-        </Card>
+              </div>
+            )}
+
+            {picked && isStopped(picked.status) && (
+              <p className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                ⚠ {currentCode(picked)} is marked <b>{picked.status}</b> in the Product Master. Check before making it again.
+              </p>
+            )}
+            {picked && picked.fabric && fabric && picked.fabric.trim().toLowerCase() !== fabric.trim().toLowerCase() && (
+              <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                ⚠ Product Master says fabric <b>{picked.fabric}</b>, but you chose <b>{fabric}</b> pieces.
+              </p>
+            )}
+          </Card>
+
+          <Card title="Style details">
+            <p className="mb-4 text-sm text-slate-500">Filled from Product Master when picked — type or change anything for this production.</p>
+            <div className="mb-4 flex flex-wrap items-end justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+              <Field label="Manufacturing Method">
+                <Segmented
+                  value={manufacturingMethod}
+                  onChange={setManufacturingMethod}
+                  options={[
+                    { value: 'inHouse', label: 'In-house' },
+                    { value: 'outside', label: 'Outside Job Work' },
+                  ]}
+                />
+              </Field>
+              <div className="text-sm text-slate-700">
+                {estPieces > 0 ? (
+                  <span>
+                    Estimated output: <b className="text-indigo-700">~{num(estPieces)} pcs</b>{' '}
+                    <span className="text-xs text-slate-500">
+                      ({qty(t.qty, measure)} ÷ {num(estConsumption)} {u}/pc · actual qty set by Cutting)
+                    </span>
+                  </span>
+                ) : (
+                  <span className="text-xs text-slate-500">Actual garment qty will be established by Cutting Master.</span>
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {(
+                [
+                  ['styleName', 'Style Name', 'e.g. Rock Star'],
+                  ['styleId', 'Style ID', 'e.g. T 304'],
+                  ['product', 'Product', 'e.g. Cargo Shorts'],
+                  ['gender', 'Gender', 'e.g. Men'],
+                  ['model', 'Model', 'e.g. Regular'],
+                  ['status', 'Status', 'e.g. Regular'],
+                  ['sleeves', 'Sleeves', 'e.g. Half'],
+                  ['boxMode', 'Box Mode (pieces per box)', 'e.g. 20'],
+                  ['fabric', 'Fabric', ''],
+                  ['colour', 'Colour', 'e.g. Navy'],
+                  ['gsm', 'GSM', 'e.g. 180'],
+                  ['width', 'Width', 'e.g. 58"'],
+                  ['pattern', 'Pattern / Style', 'e.g. Chest printing'],
+                ] as [Exclude<keyof StyleDetails, 'masterId'>, string, string][]
+              ).map(([k, label, ph]) => (
+                <Field key={k} label={label} required={k === 'styleName'} error={errors[k]}>
+                  <Combo
+                    value={style[k] ?? ''}
+                    options={opts[k]}
+                    placeholder={ph}
+                    numeric={k === 'boxMode'}
+                    onValue={(v) => {
+                      if (k === 'fabric') setFabricTouched(true)
+                      setS(k, v)
+                    }}
+                  />
+                </Field>
+              ))}
+            </div>
+          </Card>
+
+          <Card title="Size groups & consumption">
+            <p className="mb-3 text-sm text-slate-500">
+              Configure size groups for this production (e.g. 20/22/24, 26/28/30, S/M/L/XL, 2XL–5XL).
+            </p>
+            <SizeGroupsEditor value={sizeGroups} onChange={setSizeGroups} measure={measure} newId={uid} />
+          </Card>
+        </div>
       )}
 
-      {/* ---------- 4 Job Card ---------- */}
+      {/* ---------- 4 BOM & Charges ---------- */}
       {step === 3 && (
+        <div className="space-y-4">
+          <Card title="Bill of Materials (per piece)" action={<Badge tone="indigo">For this production only</Badge>}>
+            <p className="mb-3 text-sm text-slate-500">Copied from the style. Changes here do not change the style in Product Master.</p>
+            <BomPerPieceEditor
+              value={bom}
+              pieces={estPieces}
+              onChange={(rows) => {
+                setBom(rows)
+                setErrors((e) => ({ ...e, bom: '' }))
+              }}
+              newId={uid}
+            />
+            {errors.bom && <p className="mt-2 text-sm text-red-600">{errors.bom}</p>}
+          </Card>
+
+          <Card title="Process charges" action={<span className="text-xs text-slate-500">Optional · editable until closed</span>}>
+            <ChargesEditor
+              value={charges}
+              onChange={setCharges}
+              processCharges={processCharges}
+              onProcessChange={(v) => {
+                setProcessCharges(v)
+                setErrors((e) => ({ ...e, charges: '' }))
+              }}
+              measure={measure}
+              fabricQty={t.qty}
+              pieces={estPieces}
+            />
+            {errors.charges && <p className="mt-2 text-sm text-red-600">{errors.charges}</p>}
+          </Card>
+        </div>
+      )}
+
+      {/* ---------- 5 Job Card ---------- */}
+      {step === 4 && (
         <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
-          <Card title={`Job Card · ${nextProductionNo(db)} · MI${db.nextIssue}`}>
-            <p className="mb-3 text-sm text-slate-600">Tick the units needed:</p>
+          <Card
+            title={`Job Card · ${prodNo.trim() || nextProductionNo(db)} · MI${db.nextIssue}`}
+            action={<Badge tone={productionType === 'woven' ? 'amber' : 'indigo'}>{typeInfo.label}</Badge>}
+          >
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-slate-600">
+                Default stages for <b>{typeInfo.label}</b> are pre-selected — tick or untick any unit needed:
+              </p>
+              {units.join(',') !== typeInfo.defaultUnits.join(',') && (
+                <button
+                  type="button"
+                  onClick={() => setUnits(typeInfo.defaultUnits)}
+                  className="text-xs font-semibold text-indigo-700 hover:underline"
+                >
+                  Reset defaults
+                </button>
+              )}
+            </div>
             <div className="space-y-2">
               {UNITS.map((x) => {
                 const fixed = x.id === 'dispatch'
                 const on = fixed || units.includes(x.id)
+                const isDefault = typeInfo.defaultUnits.includes(x.id)
                 return (
                   <label
                     key={x.id}
@@ -551,58 +939,70 @@ export default function ProductionNew() {
                       onChange={() => setUnits((us) => (us.includes(x.id) ? us.filter((v) => v !== x.id) : [...us, x.id]))}
                     />
                     <UnitTag unit={x.id} />
-                    {fixed && <span className="ml-auto text-xs text-slate-500">Always · last</span>}
+                    {fixed ? (
+                      <span className="ml-auto text-xs text-slate-500">Always · last</span>
+                    ) : (
+                      isDefault && <span className="ml-auto text-xs font-medium text-indigo-700">Default</span>
+                    )}
                   </label>
                 )
               })}
             </div>
           </Card>
+
           <Card title="Summary">
             <dl className="divide-y divide-slate-100 text-sm">
-              {(
-                [
-                  ['Order Qty', `${num(toNum(orderQty))} pcs`],
-                  ['Fabric per piece', toNum(fpp) > 0 ? qty(toNum(fpp), measure) : '—'],
-                  ['Fabric Required', required > 0 ? qty(required, measure) : '—'],
-                  ['Fabric Selected', qty(t.qty, measure)],
-                  ['Average Rate', `${money(t.avg)}/${u}`],
-                  ['Fabric Cost', money(t.cost)],
-                  ['BOM Total', money(bomSum)],
-                ] as const
-              ).map(([k, v]) => (
-                <div key={k} className="flex justify-between py-2">
-                  <dt className="text-slate-600">{k}</dt>
-                  <dd className="font-semibold">{v}</dd>
-                </div>
-              ))}
-              <div className="flex justify-between py-3 text-base">
-                <dt className="font-semibold">Total Material Cost</dt>
-                <dd className="text-lg font-bold text-indigo-700">{money(t.cost + bomSum)}</dd>
+              <div className="flex justify-between py-2">
+                <dt className="text-slate-600">Production type</dt>
+                <dd className="font-semibold">{typeInfo.label}</dd>
+              </div>
+              <div className="flex justify-between py-2">
+                <dt className="text-slate-600">Fabric taken</dt>
+                <dd className="font-semibold">{qty(t.qty, measure)}</dd>
+              </div>
+              <div className="flex justify-between py-2">
+                <dt className="text-slate-600">Average rate</dt>
+                <dd className="font-semibold">
+                  {money(t.avg)}/{u}
+                </dd>
+              </div>
+              <div className="flex justify-between py-2">
+                <dt className="text-slate-600">Fabric cost</dt>
+                <dd className="font-bold text-indigo-700">{money(t.cost)}</dd>
+              </div>
+              <div className="flex justify-between py-2">
+                <dt className="text-slate-600">BOM per piece</dt>
+                <dd className="font-semibold">{money(bomPc)}/pc</dd>
+              </div>
+              <div className="flex justify-between py-2">
+                <dt className="text-slate-600">Charges per piece</dt>
+                <dd className="font-semibold">{money(chargesPc)}/pc</dd>
               </div>
             </dl>
-            {required > 0 && checkQty(t.qty, required).kind === 'short' && (
-              <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
-                ⚠ Selected fabric is <b>{qty(checkQty(t.qty, required).diff, measure)} short</b> of the {qty(required, measure)} required.
-              </p>
-            )}
-            <p className="mt-2 text-sm text-slate-500">
-              {style.styleName} / {style.styleId} · {style.product || '—'} · {selected.length} pieces
+            <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2.5 text-sm font-medium text-slate-700">
+              Pieces will come from Cutting (Production QTY).
             </p>
-          </Card>
-          <Card title="Charges (optional)" className="lg:col-span-2">
-            <p className="mb-3 text-sm text-slate-500">You can also fill or change these later on the production page.</p>
-            <ChargesEditor value={charges} onChange={setCharges} pieces={toNum(orderQty)} />
+            <p className="mt-2 text-sm text-slate-500">
+              {style.styleName} / {style.styleId} · {style.product || '—'} · {selected.length} piece{selected.length === 1 ? '' : 's'}
+            </p>
           </Card>
         </div>
       )}
 
       <ActionBar>
         {step > 0 && (
-          <Button variant="secondary" size="lg" onClick={() => setStep(step - 1)}>
+          <Button
+            variant="secondary"
+            size="lg"
+            onClick={() => {
+              setErrors({})
+              setStep(step - 1)
+            }}
+          >
             Back
           </Button>
         )}
-        {step < 3 ? (
+        {step < STEPS.length - 1 ? (
           <Button size="lg" onClick={next}>
             Next
           </Button>
@@ -613,31 +1013,5 @@ export default function ProductionNew() {
         )}
       </ActionBar>
     </>
-  )
-}
-
-/** Required 500 kg · Selected 510 kg · ▲ 10 kg extra */
-function RequiredStrip({ required, selected, measure }: { required: number; selected: number; measure: Measure }) {
-  if (!(required > 0))
-    return <p className="mb-4 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-600">Selected <b>{qty(selected, measure)}</b> · no fabric per piece entered, so nothing to compare.</p>
-  const c = checkQty(selected, required)
-  const ok = c.kind !== 'short'
-  return (
-    <p
-      className={cx(
-        'mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-3 py-2 text-sm font-medium',
-        ok ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-amber-900',
-      )}
-    >
-      <span>
-        Required <b>{qty(required, measure)}</b>
-      </span>
-      <span>·</span>
-      <span>
-        Selected <b>{qty(selected, measure)}</b>
-      </span>
-      <span>·</span>
-      <b>{c.kind === 'matched' ? '✓ Exactly required' : c.kind === 'extra' ? `▲ ${qty(c.diff, measure)} extra` : `▼ ${qty(c.diff, measure)} short`}</b>
-    </p>
   )
 }

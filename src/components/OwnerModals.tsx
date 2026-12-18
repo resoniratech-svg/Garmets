@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
-import { UNIT_IDS, unitInfo } from '../data/constants'
-import { currentIssueNo, currentStep, defaultIssuedQty, editableUnits, fabricWastage, fabricIssued, isJobWork, jobWorkerNames, jobWorkPending, neverSent, nextIssueNo, sendOptions, stepOf } from '../data/derived'
+import { productionTypeInfo, UNIT_IDS, unitInfo } from '../data/constants'
+import { currentIssueNo, currentStep, defaultIssuedQty, editableUnits, fabricWastage, fabricIssued, isJobWork, jobWorkerNames, jobWorkPending, neverSent, nextIssueNo, productionTypeOf, sendOptions, stepOf } from '../data/derived'
 import { fmtDate, num, qty, round2, toNum } from '../data/format'
 import { useData } from '../data/store'
 import type { DoneBy, UnitId } from '../data/types'
 import { JobWorkerTag, StageExtras } from './Controls'
-import { WorkFormView } from './shared'
+import { ProductionTypeTag, WorkFormView } from './shared'
 import { Button, Combo, cx, Field, Modal, NumInput, Segmented, TextArea, UnitTag, useRun } from './ui'
 
 /** Owner checks a unit's submission: Confirm ✓ or Send back with a note. */
@@ -147,28 +147,35 @@ export function SendModal({
   const defIssued = p ? defaultIssuedQty(p) : 0
 
   useEffect(() => {
-    setPick(null)
+    if (p && neverSent(p) && sendOptions(p).some((o) => o.unit === 'cutting' && o.allowed)) {
+      setPick('cutting')
+    } else {
+      setPick(null)
+    }
     setEditing(false)
     setIssued(defIssued > 0 ? String(defIssued) : '')
     setDoneBy('own')
     setWorker('')
     setError('')
-  }, [productionId, defIssued])
+  }, [productionId, defIssued, p])
 
   if (!p || p.closedAt || p.current) return null
   if (editing) return <StagesModal productionId={p.id} onClose={() => setEditing(false)} />
   const options = sendOptions(p)
   const first = neverSent(p)
   const picked = options.find((o) => o.unit === pick)
+  const qtyOptional = pick === 'cutting' && doneBy === 'own'
 
   const send = () => {
     if (!pick) return
     const n = toNum(issued)
-    if (!(n > 0) || !Number.isInteger(n)) return setError('Enter the issued qty (whole pieces)')
+    if (issued.trim() !== '' || !qtyOptional) {
+      if (!(n > 0) || !Number.isInteger(n)) return setError('Enter the issued qty (whole pieces)')
+    }
     if (doneBy === 'jobWorker' && !worker.trim()) return setError("Enter the job worker's name")
     const issue = nextIssueNo(p)
     const to = doneBy === 'jobWorker' ? `${worker.trim()} (${unitInfo(pick).short})` : unitInfo(pick).name
-    if (run(() => sendToUnit(p.id, pick, { issuedQty: n, doneBy, jobWorker: worker }), `Sent to ${to} ✓ · ${issue}`)) {
+    if (run(() => sendToUnit(p.id, pick, { issuedQty: n > 0 ? n : undefined, doneBy, jobWorker: worker }), `Sent to ${to} ✓ · ${issue}`)) {
       onSent?.()
       onClose()
     }
@@ -231,10 +238,11 @@ export function SendModal({
         ✎ Add or remove stages
       </button>
       <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2">
-        <Field label="Issued Qty (pcs)" required>
+        <Field label={qtyOptional ? 'Issued Qty (pcs, optional)' : 'Issued Qty (pcs)'} required={!qtyOptional}>
           <NumInput
             inputMode="numeric"
             value={issued}
+            placeholder={qtyOptional ? 'From Cutting' : ''}
             onValue={(v) => {
               setIssued(v.replace('.', ''))
               setError('')
@@ -286,8 +294,14 @@ export function StagesModal({ productionId, onClose }: { productionId: string | 
 
   if (!p || p.closedAt) return null
   const editable = editableUnits(p)
+  const pt = productionTypeOf(p)
+  const ptInfo = productionTypeInfo(pt)
   const ticked = changed ?? p.steps.map((s) => s.unit)
   const toggle = (u: UnitId) => setChanged(ticked.includes(u) ? ticked.filter((x) => x !== u) : [...ticked, u])
+  const resetDefaults = () => {
+    const locked = UNIT_IDS.filter((u) => !editable.includes(u))
+    setChanged(UNIT_IDS.filter((u) => locked.includes(u) || ptInfo.defaultUnits.includes(u)))
+  }
   const save = () => {
     if (run(() => setStages(p.id, ticked), 'Stages updated ✓')) onClose()
   }
@@ -306,13 +320,22 @@ export function StagesModal({ productionId, onClose }: { productionId: string | 
         </>
       }
     >
-      <p className="mb-3 text-sm text-slate-600">
-        {p.no} · {p.style.styleName} / {p.style.styleId}
-      </p>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <p className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
+          <span>
+            {p.no} · {p.style.styleName} / {p.style.styleId}
+          </span>
+          <ProductionTypeTag p={p} />
+        </p>
+        <button type="button" onClick={resetDefaults} className="text-xs font-semibold text-indigo-700 hover:underline">
+          Use {ptInfo.short} defaults
+        </button>
+      </div>
       <div className="space-y-2">
         {UNIT_IDS.map((u) => {
           const locked = !editable.includes(u)
           const step = stepOf(p, u)
+          const isDefault = ptInfo.defaultUnits.includes(u)
           const why = u === 'dispatch' ? 'Always the last stage' : step?.issueNo ? `Already sent · ${step.issueNo}` : 'Already sent'
           return (
             <label
@@ -328,6 +351,7 @@ export function StagesModal({ productionId, onClose }: { productionId: string | 
                 <UnitTag unit={u} />
                 {locked && <span className="mt-1 block text-xs text-slate-500">🔒 {why}</span>}
               </span>
+              {!locked && isDefault && <span className="text-xs font-medium text-indigo-700">Default</span>}
             </label>
           )
         })}

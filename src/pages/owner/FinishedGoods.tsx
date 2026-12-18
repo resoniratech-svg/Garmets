@@ -206,7 +206,7 @@ export default function FinishedGoods() {
             {listRows.map(({ m, colours, packed: pk, dispatched: dp }) => (
               <li key={m.production.id} className="py-3 text-sm">
                 <div className="flex items-center justify-between gap-2">
-                  <Link to={`/productions/${m.production.id}`} className="font-semibold text-indigo-700 hover:underline">
+                  <Link to={`/production/${m.production.id}`} className="font-semibold text-indigo-700 hover:underline">
                     {m.production.no} · {m.production.miId}
                   </Link>
                   <span className="text-xs text-slate-500">{list === 'dispatched' ? `Dispatched ${fmtDate(m.dispatchedAt)}` : `Packed ${fmtDate(m.packedAt)}`}</span>
@@ -237,7 +237,7 @@ export default function FinishedGoods() {
             {open.moves.map((m) => (
               <li key={m.production.id} className="py-3 text-sm">
                 <div className="flex items-center justify-between gap-2">
-                  <Link to={`/productions/${m.production.id}`} className="font-semibold text-indigo-700 hover:underline">
+                  <Link to={`/production/${m.production.id}`} className="font-semibold text-indigo-700 hover:underline">
                     {m.production.no} · {m.production.miId}
                   </Link>
                   <span className="text-xs text-slate-500">

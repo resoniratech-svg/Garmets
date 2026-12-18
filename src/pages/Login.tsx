@@ -4,7 +4,7 @@ import { unitInfo, USERS } from '../data/constants'
 import { useData } from '../data/store'
 
 export default function Login() {
-  const { login, resetDemo } = useData()
+  const { login, resetDemo, clearAll } = useData()
   const navigate = useNavigate()
   const toast = useToast()
 
@@ -44,7 +44,7 @@ export default function Login() {
           })}
         </div>
 
-        <div className="mt-8 text-center">
+        <div className="mt-8 flex flex-wrap items-center justify-center gap-2 text-center">
           <Button
             variant="ghost"
             onClick={() => {
@@ -54,7 +54,16 @@ export default function Login() {
           >
             Reset demo data
           </Button>
-          <p className="mt-1 text-xs text-slate-400">Demo login · data is saved in this browser only</p>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              clearAll()
+              toast.ok('Started fresh (empty database) ✓')
+            }}
+          >
+            Start fresh (empty)
+          </Button>
+          <p className="mt-1 w-full text-xs text-slate-400">Demo login · data is saved in this browser only</p>
         </div>
       </div>
     </div>

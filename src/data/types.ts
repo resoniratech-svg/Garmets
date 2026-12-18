@@ -12,6 +12,9 @@ export type UnitId =
 export type Role = 'owner' | UnitId
 export type Measure = 'kg' | 'm'
 export type PieceType = 'Lump' | 'Roll'
+export type ProductionType = 'woven' | 'knitted'
+export type ManufacturingMethod = 'inHouse' | 'outside'
+export type ChargeBasis = 'per_piece' | 'per_kg' | 'per_m' | 'per_design' | 'per_batch'
 
 export interface User {
   id: string
@@ -19,42 +22,76 @@ export interface User {
   role: Role
 }
 
+export interface InwardFabric {
+  id: string
+  name: string
+  price: number
+  colour?: string
+  gsm?: string
+  width?: string
+}
+
 export interface Piece {
   id: string
   sno: number
+  /** Which fabric of the inward (Particular) */
+  fabricId: string
   type: PieceType
   qty: number
+  /** Quantity taken by productions (0..qty) */
+  usedQty: number
   rate: number
-  /** id of the production that used this piece */
+  parcelNo?: string
+  /** Optional roll-specific recorded conversion (never assumed globally) */
+  altQty?: number
+  altMeasure?: Measure
+  remarks?: string
+  /** Legacy: id of the production that used this whole piece */
   usedIn?: string
-  /** where the piece came from (missing = an inward bill) */
+  /** Where the piece came from (missing = an inward bill) */
   source?: { kind: 'inward' | 'balanceReturn'; productionId?: string }
 }
 
 export interface Inward {
   id: string
   no: string
-  date: string // YYYY-MM-DD
+  /** Goods Received Date (YYYY-MM-DD) */
+  grd: string
+  /** Kept in sync with grd for sorting / legacy compatibility */
+  date: string
   supplier: string
+  supplierLocation?: string
+  transport?: string
+  lrNo?: string
+  /** Whole number of parcels/bags in the lot */
+  lot?: number
   billNo: string
   billDate: string
-  fabric: string
-  measure: Measure
-  billQty: number
-  rate: number
   billAmount: number
-  /** Transport details */
-  lrNo?: string
-  transport?: string
-  location?: string
-  bookingDate?: string
-  bags?: string
+  billUnit: Measure
+  billQty: number
+  fabrics: InwardFabric[]
   pieces: Piece[]
   createdAt: string
   /** 'balanceReturn' = fabric left over from a production, put back in stock (not shown in the Inward list) */
   kind?: 'inward' | 'balanceReturn'
   /** for a balance return: the production it came from */
   productionId?: string
+  /** Legacy fields kept for old records */
+  fabric?: string
+  measure?: Measure
+  rate?: number
+  location?: string
+  bookingDate?: string
+  bags?: string
+}
+
+export interface SizeGroup {
+  id: string
+  label: string
+  sizes: string[]
+  fabricPerPiece: number
+  makingRate?: number
 }
 
 export interface StyleDetails {
@@ -67,10 +104,61 @@ export interface StyleDetails {
   status: string
   sleeves: string
   fabric: string
+  colour?: string
+  gsm?: string
+  width?: string
   /** Design / decoration, e.g. Chest printing */
   pattern?: string
   /** Product Master row this was picked from */
   masterId?: string
+}
+
+export interface RawMaterialItem {
+  id: string
+  name: string
+  unit: string
+  rate: number
+  stockQty?: number
+}
+
+export interface BomRow {
+  id: string
+  item: string
+  qtyPerPiece: number
+  /** Unit the rate is quoted in (or single unit when consumeUnit is omitted) */
+  unit: string
+  rate: number
+  /** Consumption unit when different from rate unit (e.g. 'pcs' while unit is 'gross') */
+  consumeUnit?: string
+  /** Number of consumeUnit per 1 rate unit (e.g. 144 for gross, 12 for dozen) */
+  conversionFactor?: number
+  /** Optional available stock quantity for reference */
+  availableStock?: number
+}
+
+export type ChargeKey =
+  | 'cutting'
+  | 'printing'
+  | 'embroidery'
+  | 'stitching'
+  | 'khajaButton'
+  | 'washing'
+  | 'checking'
+  | 'finishing'
+  | 'steamIron'
+  | 'packing'
+  | 'maintenance'
+
+export type Charges = Record<ChargeKey, number>
+
+export interface ProcessChargeConfig {
+  key: ChargeKey
+  enabled: boolean
+  rate: number
+  basis: ChargeBasis
+  doneBy: DoneBy
+  vendor?: string
+  effectiveDate?: string
 }
 
 /** One row of the Product Master (design list) */
@@ -85,6 +173,9 @@ export interface StyleMaster {
   product: string
   sleeves: string
   fabric: string
+  colour?: string
+  gsm?: string
+  width?: string
   pattern: string
   status: string
   /** Pieces in each box, e.g. 20 */
@@ -92,18 +183,39 @@ export interface StyleMaster {
   /** Fabric needed for one piece, e.g. 0.5 */
   fabricPerPiece?: number
   fabricPerPieceUnit?: Measure
+  /** In-house vs outside consumption rates (never assumed equal) */
+  defaultMethod?: ManufacturingMethod
+  inHousePerPiece?: number
+  outsidePerPiece?: number
+  sizeGroups?: SizeGroup[]
+  applicableUnits?: UnitId[]
+  bom: BomRow[]
+  charges: Charges
+  processCharges?: ProcessChargeConfig[]
   createdAt: string
 }
 
-export interface BomRow {
+export interface CuttingBatch {
   id: string
-  item: string
-  qty: number
-  unit: string
-  amount: number
+  batchNo: string
+  sizeGroup?: string
+  sizes?: string
+  pieces: number
+  consumed: number
+  scrapWastage: number
+  reusableLeftover: number
 }
 
-/** The 7 fields every unit fills. Kept as typed text. */
+export interface DispatchInfo {
+  dispatchNo: string
+  customer: string
+  cartons?: number
+  dispatchDate: string
+  vehicleNo?: string
+  invoiceNo?: string
+}
+
+/** The fields every unit fills. Kept as typed text. */
 export interface WorkForm {
   laySize: string
   layAvg: string
@@ -112,6 +224,15 @@ export interface WorkForm {
   prodQty: string
   consumed: string
   wastage: string
+  reusableLeftover?: string
+  scrapWastage?: string
+  receivedQty?: string
+  rejectedQty?: string
+  processDate?: string
+  responsible?: string
+  remarks?: string
+  cuttingBatches?: CuttingBatch[]
+  dispatchInfo?: DispatchInfo
 }
 
 /** A goods receipt from a job worker */
@@ -165,6 +286,13 @@ export interface PieceRef {
   pieceId: string
 }
 
+export interface ProductionTake {
+  pieceId: string
+  inwardId?: string
+  qty: number
+  rate: number
+}
+
 /** Size slip (label) settings, saved per production */
 export interface SlipSettings {
   brand: string
@@ -175,14 +303,6 @@ export interface SlipSettings {
   netQty: string
   sizes: { size: string; pcs: string }[]
 }
-
-export type ChargeMode = 'perPiece' | 'total'
-export interface Charge {
-  mode: ChargeMode
-  amount: number
-}
-export type ChargeKey = 'cutting' | 'stitching' | 'finishing' | 'packing'
-export type Charges = Record<ChargeKey, Charge>
 
 export interface BalanceReturn {
   date: string
@@ -196,8 +316,15 @@ export interface Production {
   /** Material Issue ID, e.g. MI209. Each send adds a stage: MI209/1, MI209/2 … */
   miId: string
   createdAt: string
+  productionType?: ProductionType
+  manufacturingMethod?: ManufacturingMethod
+  colour?: string
+  sizeGroups?: SizeGroup[]
   measure: Measure
-  pieceRefs: PieceRef[]
+  /** Fabric takes from pieces (replaces whole-piece selection) */
+  takes: ProductionTake[]
+  /** Legacy whole-piece refs (kept optional for old data compatibility) */
+  pieceRefs?: PieceRef[]
   style: StyleDetails
   bom: BomRow[]
   /** Ticked units, in job-card order. Dispatching is always last. */
@@ -206,12 +333,14 @@ export interface Production {
   current: UnitId | null
   closedAt?: string
   slip?: SlipSettings
-  /** Pieces ordered */
-  orderQty: number
-  /** Fabric needed per piece (kg or m, same as measure). 0 = not known */
-  fabricPerPiece: number
-  /** Making charges (owner only) */
+  /** Legacy: pieces ordered (kept read-only on old records) */
+  orderQty?: number
+  /** Legacy: fabric needed per piece (kept read-only on old records) */
+  fabricPerPiece?: number
+  /** Making charges per piece (owner only) */
   charges: Charges
+  /** Optional detailed process charge configs (supports per_kg, per_m, per_design, per_batch, etc.) */
+  processCharges?: ProcessChargeConfig[]
   /** Left-over fabric put back in stock */
   balanceReturns: BalanceReturn[]
 }
@@ -220,6 +349,7 @@ export interface DB {
   inwards: Inward[]
   productions: Production[]
   styles: StyleMaster[]
+  materials?: RawMaterialItem[]
   nextInward: number
   nextProduction: number
   nextIssue: number

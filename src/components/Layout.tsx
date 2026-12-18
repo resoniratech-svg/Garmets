@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { NavLink, Outlet, useLocation } from 'react-router'
+import { Link, NavLink, Outlet, useLocation } from 'react-router'
 import { stepOf } from '../data/derived'
 import { useData } from '../data/store'
 import { cx, Icon, Modal, UnitTag } from './ui'
 
-type NavItem = { to: string; label: string; icon: Parameters<typeof Icon>[0]['name']; count?: number }
+type NavItem = { to: string; label: string; phoneLabel?: string; icon: Parameters<typeof Icon>[0]['name']; count?: number }
 
 function useNav(): NavItem[] {
   const { db, user } = useData()
@@ -13,11 +13,11 @@ function useNav(): NavItem[] {
     return [
       { to: '/home', label: 'Home', icon: 'home' },
       { to: '/inward', label: 'Inward', icon: 'inward' },
-      { to: '/stock', label: 'Stock', icon: 'stock' },
-      { to: '/productions', label: 'Productions', icon: 'productions' },
+      { to: '/product-master', label: 'Product Master', phoneLabel: 'Product Master', icon: 'styles' },
+      { to: '/fabric-master', label: 'Fabric Master (Stock)', phoneLabel: 'Fabric', icon: 'stock' },
+      { to: '/production', label: 'Production', icon: 'productions' },
       { to: '/job-workers', label: 'Job Workers', icon: 'workers' },
       { to: '/finished-goods', label: 'Finished Goods', icon: 'finished' },
-      { to: '/styles', label: 'Styles', icon: 'styles' },
     ]
   const unit = user.role
   const at = (status: string) =>
@@ -29,17 +29,17 @@ function useNav(): NavItem[] {
   ]
 }
 
-function Brand() {
+function Brand({ to }: { to: string }) {
   return (
-    <div className="flex min-w-0 items-center gap-2">
+    <Link to={to} className="flex min-w-0 items-center gap-2 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500">
       <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-indigo-600 text-xs font-bold text-white">G</span>
       <span className="truncate font-bold whitespace-nowrap text-slate-900">Garments</span>
-    </div>
+    </Link>
   )
 }
 
-/** Owner's phone bar: Home · Inward · Productions · Stock · More (the rest) */
-const PHONE_MAIN = ['/home', '/inward', '/productions', '/stock']
+/** Owner's phone bar: Inward · Product Master · Fabric · Production · More */
+const PHONE_MAIN = ['/inward', '/product-master', '/fabric-master', '/production']
 
 export default function Layout() {
   const { user, logout } = useData()
@@ -48,6 +48,7 @@ export default function Layout() {
   const [moreOpen, setMoreOpen] = useState(false)
   if (!user) return null
   const owner = user.role === 'owner'
+  const homePath = owner ? '/home' : '/u/new'
   const phoneNav = owner ? PHONE_MAIN.map((to) => nav.find((n) => n.to === to)!) : nav
   const moreNav = owner ? nav.filter((n) => !PHONE_MAIN.includes(n.to)) : []
   const moreActive = moreNav.some((n) => pathname.startsWith(n.to))
@@ -58,7 +59,7 @@ export default function Layout() {
       {/* Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 hidden w-60 flex-col border-r border-slate-200 bg-slate-50 md:flex">
         <div className="px-5 py-5">
-          <Brand />
+          <Brand to={homePath} />
         </div>
         <nav className="flex-1 space-y-1 px-3">
           {nav.map((n) => (
@@ -93,7 +94,7 @@ export default function Layout() {
 
       {/* Phone header */}
       <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 md:hidden">
-        <Brand />
+        <Brand to={homePath} />
         <div className="flex shrink-0 items-center gap-1">
           <span>{user.role === 'owner' ? who : <UnitTag unit={user.role} short />}</span>
           <button type="button" onClick={logout} aria-label="Log out" className="grid size-11 place-items-center rounded-lg text-slate-600 hover:bg-slate-100">
@@ -119,13 +120,13 @@ export default function Layout() {
             to={n.to}
             className={({ isActive }) =>
               cx(
-                'relative flex h-16 flex-col items-center justify-center gap-0.5 text-xs font-semibold',
+                'relative flex h-16 flex-col items-center justify-center gap-0.5 px-0.5 text-center text-[10px] leading-tight font-semibold',
                 isActive ? 'text-indigo-700' : 'text-slate-500',
               )
             }
           >
-            <Icon name={n.icon} className="size-6" />
-            {n.label}
+            <Icon name={n.icon} className="size-5 shrink-0" />
+            <span className="max-w-full leading-none">{n.phoneLabel ?? n.label}</span>
             {!!n.count && (
               <span className="absolute top-1.5 left-1/2 ml-2 rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-slate-900">
                 {n.count}
@@ -137,9 +138,9 @@ export default function Layout() {
           <button
             type="button"
             onClick={() => setMoreOpen(true)}
-            className={cx('flex h-16 flex-col items-center justify-center gap-0.5 text-xs font-semibold', moreActive ? 'text-indigo-700' : 'text-slate-500')}
+            className={cx('flex h-16 flex-col items-center justify-center gap-0.5 text-[11px] font-semibold', moreActive ? 'text-indigo-700' : 'text-slate-500')}
           >
-            <Icon name="more" className="size-6" />
+            <Icon name="more" className="size-5" />
             More
           </button>
         )}
@@ -161,6 +162,19 @@ export default function Layout() {
               <Icon name="chevron" className="text-slate-400" />
             </NavLink>
           ))}
+          {owner && (
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false)
+                logout()
+              }}
+              className="flex min-h-14 w-full items-center gap-3 rounded-xl border border-slate-200 px-4 text-base font-semibold text-red-700 hover:bg-red-50"
+            >
+              <Icon name="logout" />
+              <span className="flex-1 text-left">Log out</span>
+            </button>
+          )}
         </div>
       </Modal>
     </div>

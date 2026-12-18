@@ -116,7 +116,7 @@ function WorkerDetail({ w, name }: { w?: JobWorkerTotals; name: string }) {
       <DataList
         rows={w.stages}
         rowKey={(r) => `${r.production.id}:${r.step.unit}`}
-        onOpen={(r) => navigate(`/productions/${r.production.id}`)}
+        onOpen={(r) => navigate(`/production/${r.production.id}`)}
         columns={[
           { label: 'Production', cell: (r) => <span className="font-semibold text-slate-900">{r.production.no}</span> },
           { label: 'MI stage', cell: (r) => <span className="font-medium text-indigo-700">{r.step.issueNo}</span> },

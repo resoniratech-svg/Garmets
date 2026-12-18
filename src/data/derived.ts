@@ -1,13 +1,34 @@
 // Read-only helpers that work out totals and statuses from the stored data.
-import { UNIT_IDS, unitInfo } from './constants'
+import { BOM_UNIT_CONVERSIONS, CHARGE_KEYS, UNIT_IDS, unitInfo } from './constants'
 import { round2, toNum } from './format'
-import type { Charge, ChargeKey, DB, Inward, Measure, PackedCell, Piece, Production, Step, StyleMaster, UnitId } from './types'
+import type {
+  BomRow,
+  ChargeBasis,
+  ChargeKey,
+  Charges,
+  DB,
+  Inward,
+  InwardFabric,
+  ManufacturingMethod,
+  Measure,
+  PackedCell,
+  Piece,
+  ProcessChargeConfig,
+  Production,
+  ProductionTake,
+  ProductionType,
+  Step,
+  StyleMaster,
+  UnitId,
+} from './types'
 
 export type Tone = 'green' | 'amber' | 'red' | 'grey' | 'indigo'
 
 export interface PieceRow {
   piece: Piece
   inward: Inward
+  takenQty: number
+  rate: number
 }
 
 export function stepOf(p: Production, unit: UnitId): Step | undefined {
@@ -42,12 +63,74 @@ export function withUsed(base: string[], used: (string | undefined)[]): string[]
   return out
 }
 
-export function piecesOf(db: DB, p: Production): PieceRow[] {
-  return p.pieceRefs.flatMap((r) => {
+export const inwardUnit = (i: Pick<Inward, 'billUnit' | 'measure'>): Measure => i.billUnit ?? i.measure ?? 'kg'
+export const inwardDate = (i: Pick<Inward, 'grd' | 'date'>): string => i.grd || i.date || ''
+
+export function inwardFabricOfPiece(inw: Inward, pc: Piece): InwardFabric {
+  const found = (inw.fabrics ?? []).find((f) => f.id === pc.fabricId)
+  if (found) return found
+  if (inw.fabrics?.length) return inw.fabrics[0]
+  return { id: pc.fabricId || 'f1', name: inw.fabric?.trim() || 'Fabric', price: pc.rate ?? inw.rate ?? 0 }
+}
+
+export function pieceUsed(pc: { qty: number; usedQty?: number; usedIn?: string }): number {
+  if (typeof pc.usedQty === 'number') return round2(Math.max(0, pc.usedQty))
+  return pc.usedIn ? round2(pc.qty) : 0
+}
+
+export function pieceAvailable(pc: { qty: number; usedQty?: number; usedIn?: string }): number {
+  return round2(Math.max(0, pc.qty - pieceUsed(pc)))
+}
+
+export function pieceStatus(pc: { qty: number; usedQty?: number; usedIn?: string }): 'Available' | 'Partly used' | 'Used' {
+  const avail = pieceAvailable(pc)
+  const used = pieceUsed(pc)
+  if (avail <= 0.004) return 'Used'
+  if (used > 0.004) return 'Partly used'
+  return 'Available'
+}
+
+/** Auto-selects pieces in order until targetQty is reached; last piece is taken partly if needed. */
+export function autoTake<T extends { id: string; qty: number; usedQty?: number; usedIn?: string; rate?: number }>(
+  pieces: T[],
+  targetQty: number,
+): { pieceId: string; qty: number; rate: number }[] {
+  let rem = round2(Math.max(0, targetQty))
+  if (rem <= 0) return []
+  const out: { pieceId: string; qty: number; rate: number }[] = []
+  for (const pc of pieces) {
+    if (rem <= 0.0001) break
+    const avail = pieceAvailable(pc)
+    if (avail <= 0.0001) continue
+    const take = round2(Math.min(avail, rem))
+    out.push({ pieceId: pc.id, qty: take, rate: pc.rate ?? 0 })
+    rem = round2(rem - take)
+  }
+  return out
+}
+
+export function productionTakes(db: DB, p: Production): ProductionTake[] {
+  if (p.takes?.length) return p.takes
+  return (p.pieceRefs ?? []).flatMap((r) => {
     const inward = db.inwards.find((i) => i.id === r.inwardId)
     const piece = inward?.pieces.find((x) => x.id === r.pieceId)
-    return inward && piece ? [{ inward, piece }] : []
+    return inward && piece ? [{ pieceId: piece.id, inwardId: inward.id, qty: piece.qty, rate: piece.rate }] : []
   })
+}
+
+export function piecesOf(db: DB, p: Production): PieceRow[] {
+  const takes = productionTakes(db, p)
+  const out: PieceRow[] = []
+  for (const t of takes) {
+    const inward = t.inwardId
+      ? db.inwards.find((i) => i.id === t.inwardId)
+      : db.inwards.find((i) => i.pieces.some((x) => x.id === t.pieceId))
+    const piece = inward?.pieces.find((x) => x.id === t.pieceId)
+    if (inward && piece) {
+      out.push({ inward, piece, takenQty: t.qty, rate: t.rate ?? piece.rate })
+    }
+  }
+  return out
 }
 
 export interface Totals {
@@ -57,13 +140,53 @@ export interface Totals {
 }
 
 /** Weighted average: Σ(qty × rate) ÷ Σqty */
-export function totals(pieces: Piece[]): Totals {
-  const q = pieces.reduce((s, p) => s + p.qty, 0)
-  const cost = pieces.reduce((s, p) => s + p.qty * p.rate, 0)
+export function totals(items: { qty: number; rate: number }[]): Totals {
+  const q = items.reduce((s, p) => s + p.qty, 0)
+  const cost = items.reduce((s, p) => s + p.qty * p.rate, 0)
   return { qty: round2(q), cost: round2(cost), avg: q > 0 ? cost / q : 0 }
 }
 
-export const bomTotal = (p: { bom: { amount: number }[] }) => round2(p.bom.reduce((s, b) => s + b.amount, 0))
+export function bomConversionFactor(row: Pick<BomRow, 'unit' | 'consumeUnit' | 'conversionFactor'>): number {
+  if (row.conversionFactor && row.conversionFactor > 0) return row.conversionFactor
+  const consume = row.consumeUnit?.trim().toLowerCase()
+  const rateUnit = row.unit?.trim().toLowerCase()
+  if (consume && rateUnit && consume !== rateUnit) {
+    if (consume === 'pcs' || consume === 'piece' || consume === 'pieces') {
+      return BOM_UNIT_CONVERSIONS[rateUnit] ?? 1
+    }
+    if ((consume === 'g' || consume === 'gram' || consume === 'grams') && rateUnit === 'kg') {
+      return 1000
+    }
+  }
+  return 1
+}
+
+export const bomRowAmount = (row: Pick<BomRow, 'qtyPerPiece' | 'rate'> & Partial<Pick<BomRow, 'unit' | 'consumeUnit' | 'conversionFactor'>>) => {
+  const factor = bomConversionFactor({ unit: row.unit ?? 'pcs', consumeUnit: row.consumeUnit, conversionFactor: row.conversionFactor })
+  return round2(((row.qtyPerPiece || 0) / factor) * (row.rate || 0))
+}
+
+export const bomPerPiece = (bom: (Pick<BomRow, 'qtyPerPiece' | 'rate'> & Partial<Pick<BomRow, 'unit' | 'consumeUnit' | 'conversionFactor'>>)[] | undefined) =>
+  round2(
+    (bom ?? []).reduce((s, b) => {
+      const factor = bomConversionFactor({ unit: b.unit ?? 'pcs', consumeUnit: b.consumeUnit, conversionFactor: b.conversionFactor })
+      return s + ((b.qtyPerPiece || 0) / factor) * (b.rate || 0)
+    }, 0),
+  )
+
+export const chargesPerPiece = (charges: Partial<Charges> | undefined) =>
+  round2(CHARGE_KEYS.reduce((s, k) => s + (charges?.[k] ?? 0), 0))
+
+export const estimatePieces = (allocatedQty: number, perPiece: number): number =>
+  allocatedQty > 0 && perPiece > 0 ? Math.floor(allocatedQty / perPiece) : 0
+
+export const styleConsumptionForMethod = (
+  st: Pick<StyleMaster, 'fabricPerPiece' | 'inHousePerPiece' | 'outsidePerPiece'> | undefined,
+  method: ManufacturingMethod,
+): number => {
+  if (!st) return 0
+  return (method === 'outside' ? st.outsidePerPiece : st.inHousePerPiece) ?? st.fabricPerPiece ?? 0
+}
 
 export interface CheckResult {
   kind: 'matched' | 'extra' | 'short'
@@ -82,6 +205,62 @@ export const inwardCheck = (i: Inward) =>
     i.pieces.reduce((s, p) => s + p.qty, 0),
     i.billQty,
   )
+
+export interface InwardFabricTotal {
+  fabricId: string
+  name: string
+  price: number
+  lumps: number
+  rolls: number
+  pieces: number
+  qty: number
+  value: number
+}
+
+export interface InwardTotalsSummary {
+  byFabric: InwardFabricTotal[]
+  lumps: number
+  rolls: number
+  pieces: number
+  totalQty: number
+  totalValue: number
+}
+
+export function inwardFabricTotals(inw: Inward): InwardTotalsSummary {
+  const map = new Map<string, InwardFabricTotal>()
+  for (const fab of inw.fabrics ?? []) {
+    map.set(fab.id, { fabricId: fab.id, name: fab.name, price: fab.price, lumps: 0, rolls: 0, pieces: 0, qty: 0, value: 0 })
+  }
+  for (const pc of inw.pieces) {
+    const fab = inwardFabricOfPiece(inw, pc)
+    let entry = map.get(fab.id)
+    if (!entry) {
+      entry = { fabricId: fab.id, name: fab.name, price: fab.price, lumps: 0, rolls: 0, pieces: 0, qty: 0, value: 0 }
+      map.set(fab.id, entry)
+    }
+    entry.pieces++
+    if (pc.type === 'Lump') entry.lumps++
+    else entry.rolls++
+    entry.qty = round2(entry.qty + pc.qty)
+    entry.value = round2(entry.value + pc.qty * fab.price)
+  }
+  const byFabric = [...map.values()]
+  return {
+    byFabric,
+    lumps: byFabric.reduce((s, f) => s + f.lumps, 0),
+    rolls: byFabric.reduce((s, f) => s + f.rolls, 0),
+    pieces: byFabric.reduce((s, f) => s + f.pieces, 0),
+    totalQty: round2(byFabric.reduce((s, f) => s + f.qty, 0)),
+    totalValue: round2(byFabric.reduce((s, f) => s + f.value, 0)),
+  }
+}
+
+export function productionTypeOf(p: Pick<Production, 'productionType' | 'measure'> & { style?: { product?: string } }): ProductionType {
+  if (p.productionType === 'woven' || p.productionType === 'knitted') return p.productionType
+  if (p.measure === 'm') return 'woven'
+  if (p.style?.product && styleCategory(p.style.product) === 'SHIRTS') return 'woven'
+  return 'knitted'
+}
 
 export interface Status {
   label: string
@@ -148,7 +327,7 @@ export function stepStatusLabel(s: Step): { label: string; tone: Tone } {
 }
 
 export interface WastageSummary {
-  /** fabric issued to the production (sum of its pieces) */
+  /** fabric issued to the production (sum of its taken qty) */
   issued: number
   /** total wastage from all confirmed units */
   total: number
@@ -159,7 +338,7 @@ export interface WastageSummary {
 
 /** Overall wastage: sum of "Production Wastage" from every confirmed unit, against the fabric issued */
 export function wastageOf(db: DB, p: Production): WastageSummary {
-  const issued = totals(piecesOf(db, p).map((r) => r.piece)).qty
+  const issued = fabricIssued(db, p)
   const byUnit = p.steps
     .filter((s) => s.status === 'confirmed' && s.form && toNum(s.form.wastage) > 0)
     .map((s) => ({ unit: s.unit, wastage: round2(toNum(s.form!.wastage)) }))
@@ -185,9 +364,11 @@ export interface FabricSummary {
   left: number
   lumps: number
   rolls: number
-  /** pieces still in stock */
+  /** pieces still with available qty */
   pieces: number
   inwards: number
+  /** weighted average rate of remaining stock (or received if 0 left) */
+  avgRate: number
   /** productions that consumed this fabric, newest first */
   uses: FabricUse[]
 }
@@ -197,43 +378,104 @@ export const stockKey = (fabric: string, measure: Measure) => `${measure}:${fabr
 
 /** Per fabric: received, used by productions, remaining, and which productions used it */
 export function fabricSummaries(db: DB): FabricSummary[] {
-  const map = new Map<string, FabricSummary & { inwardIds: Set<string>; useMap: Map<string, FabricUse> }>()
-  for (const inw of db.inwards)
+  const map = new Map<
+    string,
+    FabricSummary & {
+      inwardIds: Set<string>
+      useMap: Map<string, FabricUse>
+      availCost: number
+      receivedCost: number
+    }
+  >()
+
+  // Index piece usage by production from takes (and legacy pieceRefs)
+  const pieceUses = new Map<string, { production: Production; qty: number }[]>()
+  for (const prod of db.productions) {
+    for (const take of productionTakes(db, prod)) {
+      const list = pieceUses.get(take.pieceId) ?? []
+      list.push({ production: prod, qty: take.qty })
+      pieceUses.set(take.pieceId, list)
+    }
+  }
+
+  for (const inw of db.inwards) {
+    const measure = inwardUnit(inw)
     for (const pc of inw.pieces) {
-      const key = stockKey(inw.fabric, inw.measure)
+      const fab = inwardFabricOfPiece(inw, pc)
+      const key = stockKey(fab.name, measure)
       let g = map.get(key)
       if (!g) {
-        g = { key, fabric: inw.fabric.trim(), measure: inw.measure, received: 0, used: 0, left: 0, lumps: 0, rolls: 0, pieces: 0, inwards: 0, uses: [], inwardIds: new Set(), useMap: new Map() }
+        g = {
+          key,
+          fabric: fab.name.trim(),
+          measure,
+          received: 0,
+          used: 0,
+          left: 0,
+          lumps: 0,
+          rolls: 0,
+          pieces: 0,
+          inwards: 0,
+          avgRate: 0,
+          uses: [],
+          inwardIds: new Set(),
+          useMap: new Map(),
+          availCost: 0,
+          receivedCost: 0,
+        }
         map.set(key, g)
       }
+      const used = pieceUsed(pc)
+      const avail = pieceAvailable(pc)
+      const rate = fab.price || pc.rate
       g.received += pc.qty
-      if (pc.usedIn) {
-        g.used += pc.qty
-        const prod = db.productions.find((x) => x.id === pc.usedIn)
-        if (prod) {
-          const u = g.useMap.get(prod.id) ?? { production: prod, qty: 0, pieces: 0 }
-          u.qty += pc.qty
-          u.pieces++
-          g.useMap.set(prod.id, u)
-        }
-      } else {
-        g.left += pc.qty
+      g.receivedCost += pc.qty * rate
+      g.used += used
+      g.left += avail
+      g.availCost += avail * rate
+
+      if (avail > 0.004) {
         g.pieces++
         g.inwardIds.add(inw.id)
         if (pc.type === 'Lump') g.lumps++
         else g.rolls++
       }
+
+      const uses = pieceUses.get(pc.id) ?? []
+      for (const { production: prod, qty: q } of uses) {
+        const u = g.useMap.get(prod.id) ?? { production: prod, qty: 0, pieces: 0 }
+        u.qty += q
+        u.pieces++
+        g.useMap.set(prod.id, u)
+      }
     }
+  }
+
   return [...map.values()]
-    .map(({ inwardIds, useMap, ...g }) => ({
-      ...g,
-      received: round2(g.received),
-      used: round2(g.used),
-      left: round2(g.left),
-      inwards: inwardIds.size,
-      uses: [...useMap.values()].map((u) => ({ ...u, qty: round2(u.qty) })).sort((a, b) => b.production.createdAt.localeCompare(a.production.createdAt)),
-    }))
+    .map(({ inwardIds, useMap, availCost, receivedCost, ...g }) => {
+      const left = round2(g.left)
+      const received = round2(g.received)
+      return {
+        ...g,
+        received,
+        used: round2(g.used),
+        left,
+        inwards: inwardIds.size,
+        avgRate: left > 0 ? round2(availCost / left) : received > 0 ? round2(receivedCost / received) : 0,
+        uses: [...useMap.values()].map((u) => ({ ...u, qty: round2(u.qty) })).sort((a, b) => b.production.createdAt.localeCompare(a.production.createdAt)),
+      }
+    })
     .sort((a, b) => a.fabric.localeCompare(b.fabric))
+}
+
+/** Finds average stock rate for a fabric name (matching kg/m or any) */
+export function avgStockRateForFabric(db: DB, fabricName: string, preferredUnit?: Measure): number {
+  const name = fabricName.trim().toLowerCase()
+  if (!name) return 0
+  const all = fabricSummaries(db).filter((g) => g.fabric.toLowerCase() === name)
+  if (!all.length) return 0
+  const match = (preferredUnit && all.find((g) => g.measure === preferredUnit)) || all[0]
+  return match.avgRate
 }
 
 /** "TRN1003" and "trn 1003" are the same code */
@@ -259,21 +501,112 @@ export function usesOfStyle(db: DB, st: StyleMaster): Production[] {
 
 export const isStopped = (status: string) => /^(close|closed|clouse|suspense)$/i.test(status.trim())
 
+export const PRODUCT_CATEGORIES = ['SHIRTS', 'T-SHIRTS', 'LOWERS', 'SHORTS', 'BOXERS'] as const
+export type ProductCategory = (typeof PRODUCT_CATEGORIES)[number] | 'Other'
+
+export const CATEGORY_DEFAULT_PRODUCT: Record<Exclude<ProductCategory, 'Other'>, string> = {
+  SHIRTS: 'Shirt',
+  'T-SHIRTS': 'T-shirt',
+  LOWERS: 'Lower',
+  SHORTS: 'Short',
+  BOXERS: 'Boxers',
+}
+
+/** Maps a style's product name (with optional style code fallback) into one of the 5 Product Master categories. */
+export function styleCategory(product: string, styleCode = ''): ProductCategory {
+  const p = product.trim().toLowerCase()
+  const code = styleCode.trim().toLowerCase()
+  if (/t[-\s]?shirt|r\/n|round\s*neck|polo|henley|v[-\s]?neck/.test(p)) return 'T-SHIRTS'
+  if (/\bshirts?\b/.test(p)) return 'SHIRTS'
+  if (/\blowers?\b|track\s*pant|jogger|trouser|\bpants?\b/.test(p)) return 'LOWERS'
+  if (/\bboxers?\b/.test(p)) return 'BOXERS'
+  if (/\bshorts?\b/.test(p)) return 'SHORTS'
+  if (!p && /^trn\b/.test(code)) return 'T-SHIRTS'
+  return 'Other'
+}
+
+export interface StyleCategoryGroup {
+  category: ProductCategory
+  total: number
+  regular: number
+  close: number
+  suspense: number
+  other: number
+}
+
+export function styleCategoryGroups(styles: StyleMaster[]): StyleCategoryGroup[] {
+  const map = new Map<ProductCategory, StyleCategoryGroup>(
+    PRODUCT_CATEGORIES.map((category) => [category, { category, total: 0, regular: 0, close: 0, suspense: 0, other: 0 }]),
+  )
+  for (const s of styles) {
+    const category = styleCategory(s.product, currentCode(s))
+    const g = map.get(category) ?? { category, total: 0, regular: 0, close: 0, suspense: 0, other: 0 }
+    g.total++
+    const st = s.status.trim().toLowerCase()
+    if (st === 'regular') g.regular++
+    else if (/^(close|closed|clouse)$/.test(st)) g.close++
+    else if (st === 'suspense') g.suspense++
+    else g.other++
+    map.set(category, g)
+  }
+  return [...map.values()]
+}
+
+export interface StyleFabricGroup {
+  fabric: string
+  total: number
+  regular: number
+  close: number
+  suspense: number
+  other: number
+}
+
+export function styleFabricGroups(styles: StyleMaster[]): StyleFabricGroup[] {
+  const map = new Map<string, StyleFabricGroup>()
+  for (const s of styles) {
+    const label = s.fabric.trim() || 'Other'
+    const key = label.toLowerCase()
+    const g = map.get(key) ?? { fabric: label, total: 0, regular: 0, close: 0, suspense: 0, other: 0 }
+    g.total++
+    const st = s.status.trim().toLowerCase()
+    if (st === 'regular') g.regular++
+    else if (/^(close|closed|clouse)$/.test(st)) g.close++
+    else if (st === 'suspense') g.suspense++
+    else g.other++
+    map.set(key, g)
+  }
+  return [...map.values()].sort((a, b) => a.fabric.localeCompare(b.fabric))
+}
+
 /* ================= A. Raw Material Control ================= */
 
-/** Fabric needed for the order: Order Qty × Fabric per piece (0 when either is unknown) */
-export const fabricRequired = (p: Pick<Production, 'orderQty' | 'fabricPerPiece'>) => round2((p.orderQty || 0) * (p.fabricPerPiece || 0))
-
-/** Fabric given to the production: all its pieces */
-export const fabricIssued = (db: DB, p: Production) => totals(piecesOf(db, p).map((r) => r.piece)).qty
+/** Fabric given to the production: sum of taken quantities */
+export const fabricIssued = (db: DB, p: Production) => totals(piecesOf(db, p).map((r) => ({ qty: r.takenQty, rate: r.rate }))).qty
 
 const confirmedForms = (p: Production) => p.steps.filter((s) => s.status === 'confirmed' && s.form)
 
-/** Sum of "Production Consumed Fabric" from confirmed stages (wastage is part of it) */
+/** Sum of "Production Consumed Fabric" from confirmed stages */
 export const fabricConsumed = (p: Production) => round2(confirmedForms(p).reduce((sum, s) => sum + toNum(s.form!.consumed), 0))
 
-/** Sum of "Production Wastage" from confirmed stages */
-export const fabricWastage = (p: Production) => round2(confirmedForms(p).reduce((sum, s) => sum + toNum(s.form!.wastage), 0))
+/** Scrap wastage from confirmed stages (excludes reusable leftover fabric) */
+export const fabricWastage = (p: Production) =>
+  round2(
+    confirmedForms(p).reduce((sum, s) => {
+      const f = s.form!
+      const hasScrap = f.scrapWastage != null && f.scrapWastage !== ''
+      return sum + toNum(hasScrap ? f.scrapWastage! : f.wastage)
+    }, 0),
+  )
+
+/** Reusable leftover fabric recorded at cutting / confirmed stages */
+export const fabricReusableLeftover = (p: Production) =>
+  round2(confirmedForms(p).reduce((sum, s) => sum + toNum(s.form!.reusableLeftover ?? ''), 0))
+
+const hasSeparateCuttingBreakdown = (p: Production) =>
+  confirmedForms(p).some((s) => {
+    const f = s.form!
+    return (f.reusableLeftover != null && f.reusableLeftover !== '') || (f.scrapWastage != null && f.scrapWastage !== '')
+  })
 
 /** Fabric already put back in stock */
 export const fabricReturned = (p: Production) => round2((p.balanceReturns ?? []).reduce((sum, r) => sum + r.qty, 0))
@@ -282,32 +615,39 @@ export const fabricReturned = (p: Production) => round2((p.balanceReturns ?? [])
 export const fabricBalance = (issued: number, consumed: number, returned = 0) => round2(issued - consumed - returned)
 
 export interface RawMaterial {
-  required: number
   issued: number
   consumed: number
   wastage: number
+  reusableLeftover: number
+  otherBalance: number
   wastagePct: number
   returned: number
   balance: number
-  /** issued − required (only when required is known) */
-  extra: number | null
+  avgConsumptionPerPiece: number
 }
 
 export function rawMaterial(db: DB, p: Production): RawMaterial {
-  const required = fabricRequired(p)
   const issued = fabricIssued(db, p)
   const consumed = fabricConsumed(p)
   const wastage = fabricWastage(p)
+  const reusableLeftover = fabricReusableLeftover(p)
   const returned = fabricReturned(p)
+  const separate = hasSeparateCuttingBreakdown(p)
+  const balance = separate ? round2(issued - consumed - wastage - returned) : fabricBalance(issued, consumed, returned)
+  const otherBalance = separate ? round2(issued - consumed - wastage - reusableLeftover) : 0
+  const cut = stepOf(p, 'cutting')
+  const cutPcs = cut?.status === 'confirmed' && cut.form ? toNum(cut.form.prodQty) : 0
+  const avgConsumptionPerPiece = cutPcs > 0 ? Math.round((consumed / cutPcs) * 1000) / 1000 : 0
   return {
-    required,
     issued,
     consumed,
     wastage,
+    reusableLeftover,
+    otherBalance,
     wastagePct: issued > 0 ? round2((wastage / issued) * 100) : 0,
     returned,
-    balance: fabricBalance(issued, consumed, returned),
-    extra: required > 0 ? round2(issued - required) : null,
+    balance,
+    avgConsumptionPerPiece,
   }
 }
 
@@ -320,11 +660,13 @@ export function canReturnBalance(db: DB, p: Production): boolean {
 
 /** Production QTY of the most recently confirmed stage */
 export function lastConfirmedQty(p: Production): number | null {
-  const last = p.steps.filter((s) => s.status === 'confirmed' && s.confirmedAt && s.form).sort((a, b) => b.confirmedAt!.localeCompare(a.confirmedAt!))[0]
+  const last = p.steps
+    .filter((s) => s.status === 'confirmed' && s.confirmedAt && s.form)
+    .sort((a, b) => b.confirmedAt!.localeCompare(a.confirmedAt!) || p.steps.indexOf(b) - p.steps.indexOf(a))[0]
   return last ? toNum(last.form!.prodQty) : null
 }
 
-/** Default Issued Qty for the next send: last confirmed Production QTY, else Order Qty */
+/** Default Issued Qty for the next send: last confirmed Production QTY, else legacy Order Qty (or 0) */
 export const defaultIssuedQty = (p: Production) => lastConfirmedQty(p) ?? (p.orderQty || 0)
 
 /* ================= B. Job Work Control ================= */
@@ -501,74 +843,163 @@ export const sumOf = (rec: Record<string, number>) => round2(Object.values(rec).
 
 /* ================= E. Production Costing ================= */
 
-/** ₹ for one charge row: per piece × pieces, or the total as typed */
-export const chargeTotal = (c: Charge | undefined, pieces: number) => (!c ? 0 : round2(c.mode === 'perPiece' ? c.amount * pieces : c.amount))
-
-/** Pieces made: Packing's Production QTY, else the last confirmed stage's, else Order Qty (estimate) */
-export function finalPieces(p: Production): { qty: number; estimate: boolean } {
+/** Pieces made: Packing's Production QTY, else Cutting's confirmed Production QTY, else last confirmed stage. Null if none confirmed yet. */
+export function knownPieces(p: Production): { qty: number; source: 'packing' | 'cutting' | 'other' } | null {
   const pack = stepOf(p, 'packing')
-  if (pack?.status === 'confirmed' && pack.form) return { qty: toNum(pack.form.prodQty), estimate: false }
+  if (pack?.status === 'confirmed' && pack.form) return { qty: toNum(pack.form.prodQty), source: 'packing' }
+  const cut = stepOf(p, 'cutting')
+  if (cut?.status === 'confirmed' && cut.form) return { qty: toNum(cut.form.prodQty), source: 'cutting' }
   const last = lastConfirmedQty(p)
-  if (last != null) return { qty: last, estimate: false }
-  return { qty: p.orderQty || 0, estimate: true }
+  if (last != null) return { qty: last, source: 'other' }
+  return null
+}
+
+/** Legacy helper kept for backward compat: Packing's Production QTY, else Cutting's, else last confirmed */
+export function finalPieces(p: Production): { qty: number; estimate: boolean } {
+  const kp = knownPieces(p)
+  if (kp) return { qty: kp.qty, estimate: kp.source !== 'packing' && !p.closedAt }
+  return { qty: 0, estimate: true }
+}
+
+export interface ChargeBreakdownItem {
+  key: ChargeKey
+  enabled: boolean
+  rate: number
+  basis: ChargeBasis
+  doneBy: 'own' | 'jobWorker'
+  vendor?: string
+  total: number
+  perPiece: number
+  unitMismatch?: boolean
+}
+
+export interface ProcessChargesSummary {
+  items: ChargeBreakdownItem[]
+  byKey: Record<ChargeKey, ChargeBreakdownItem>
+  total: number
+  perPiece: number
+}
+
+/** Evaluates process charges using configured basis (per_piece, per_kg, per_m, per_design, per_batch) without mixing kg and m. */
+export function processChargesSummary(
+  p: Pick<Production, 'charges' | 'processCharges' | 'measure'>,
+  pieces: number,
+  fabricQty: number,
+): ProcessChargesSummary {
+  const cfgMap = new Map<ChargeKey, ProcessChargeConfig>((p.processCharges ?? []).map((c) => [c.key, c]))
+  const items: ChargeBreakdownItem[] = CHARGE_KEYS.map((key) => {
+    const cfg = cfgMap.get(key)
+    const enabled = cfg ? cfg.enabled : true
+    const basis: ChargeBasis = cfg?.basis ?? 'per_piece'
+    const rate = enabled ? (cfg ? cfg.rate : (p.charges?.[key] ?? 0)) : 0
+    const doneBy = cfg?.doneBy ?? 'own'
+    const vendor = cfg?.vendor
+    let total = 0
+    let perPiece = 0
+    let unitMismatch = false
+
+    if (enabled && rate > 0) {
+      if (basis === 'per_piece') {
+        total = pieces > 0 ? round2(rate * pieces) : 0
+        perPiece = round2(rate)
+      } else if (basis === 'per_kg') {
+        if (p.measure !== 'kg') {
+          unitMismatch = true
+        } else {
+          total = round2(rate * fabricQty)
+          perPiece = pieces > 0 ? round2(total / pieces) : 0
+        }
+      } else if (basis === 'per_m') {
+        if (p.measure !== 'm') {
+          unitMismatch = true
+        } else {
+          total = round2(rate * fabricQty)
+          perPiece = pieces > 0 ? round2(total / pieces) : 0
+        }
+      } else {
+        // per_design or per_batch
+        total = round2(rate)
+        perPiece = pieces > 0 ? round2(total / pieces) : 0
+      }
+    }
+    return { key, enabled, rate, basis, doneBy, vendor, total, perPiece, unitMismatch }
+  })
+
+  const byKey = Object.fromEntries(items.map((it) => [it.key, it])) as Record<ChargeKey, ChargeBreakdownItem>
+  const total = round2(items.reduce((s, it) => s + it.total, 0))
+  const perPiece = pieces > 0 ? round2(total / pieces) : round2(items.reduce((s, it) => s + it.perPiece, 0))
+  return { items, byKey, total, perPiece }
+}
+
+/**
+ * Cost per piece = fabricCost ÷ pieces + bomPerPiece + chargesPerPiece
+ */
+export function costPerPiece(fabricCost: number, pieces: number, bomPc = 0, chargesPc = 0): number {
+  if (!(pieces > 0)) return 0
+  return round2(fabricCost / pieces + bomPc + chargesPc)
 }
 
 export interface CostBreakdown {
   avgRate: number
   issued: number
   returned: number
+  reusableLeftover: number
   wastage: number
+  wastagePct: number
+  /** (taken qty − returned/reusable credit) × average rate */
   fabric: number
+  fabricPerPiece: number
+  /** wastage × average rate (shown as information inside fabric cost) */
   wastageCost: number
-  accessories: number
-  charges: Record<ChargeKey, number>
-  /** pieces a "₹ per piece" charge is multiplied by (Order Qty, else final pieces) */
-  chargePieces: number
-  total: number
-  finalPieces: number
-  /** final pieces is still Order Qty */
-  piecesEstimate: boolean
-  /** total ÷ final pieces, 0 if no pieces */
+  bomPerPiece: number
+  chargesPerPiece: number
+  bomTotal: number
+  chargesTotal: number
+  byCharge: Record<ChargeKey, ChargeBreakdownItem>
+  pieces: number
+  piecesSource: 'packing' | 'cutting' | 'other' | null
   perPiece: number
+  total: number
 }
 
-/**
- * Fabric cost = (Issued − Returned − Wastage) × average rate
- * Wastage cost = Wastage × average rate
- * Total = fabric + wastage + accessories (BOM) + the 4 charges
- */
 export function costBreakdown(db: DB, p: Production): CostBreakdown {
-  const t = totals(piecesOf(db, p).map((r) => r.piece))
+  const rows = piecesOf(db, p)
+  const t = totals(rows.map((r) => ({ qty: r.takenQty, rate: r.rate })))
   const returned = fabricReturned(p)
+  const reusableLeftover = fabricReusableLeftover(p)
   const wastage = fabricWastage(p)
-  const fabric = round2((t.qty - returned - wastage) * t.avg)
+  const wastagePct = t.qty > 0 ? round2((wastage / t.qty) * 100) : 0
+  const reusableCredit = hasSeparateCuttingBreakdown(p) ? Math.max(returned, reusableLeftover) : returned
+  const fabric = round2(Math.max(0, t.qty - reusableCredit) * t.avg)
   const wastageCost = round2(wastage * t.avg)
-  const accessories = bomTotal(p)
-  const fp = finalPieces(p)
-  const chargePieces = p.orderQty || fp.qty
-  const ch = p.charges
-  const charges = {
-    cutting: chargeTotal(ch?.cutting, chargePieces),
-    stitching: chargeTotal(ch?.stitching, chargePieces),
-    finishing: chargeTotal(ch?.finishing, chargePieces),
-    packing: chargeTotal(ch?.packing, chargePieces),
-  }
-  const total = round2(fabric + wastageCost + accessories + charges.cutting + charges.stitching + charges.finishing + charges.packing)
+  const bomPc = bomPerPiece(p.bom)
+  const kp = knownPieces(p)
+  const pieces = kp?.qty ?? 0
+  const bomTotal = pieces > 0 ? round2(bomPc * pieces) : 0
+  const proc = processChargesSummary(p, pieces, Math.max(0, t.qty - reusableCredit))
+  const chargesTotal = pieces > 0 ? proc.total : 0
+  const chargesPc = proc.perPiece
+  const fabricPerPiece = pieces > 0 ? round2(fabric / pieces) : 0
+  const total = pieces > 0 ? round2(fabric + bomTotal + chargesTotal) : 0
+  const perPiece = pieces > 0 ? round2(total / pieces) : 0
   return {
     avgRate: t.avg,
     issued: t.qty,
     returned,
+    reusableLeftover,
     wastage,
+    wastagePct,
     fabric,
+    fabricPerPiece,
     wastageCost,
-    accessories,
-    charges,
-    chargePieces,
+    bomPerPiece: bomPc,
+    chargesPerPiece: chargesPc,
+    bomTotal,
+    chargesTotal,
+    byCharge: proc.byKey,
+    pieces,
+    piecesSource: kp?.source ?? null,
+    perPiece,
     total,
-    finalPieces: fp.qty,
-    piecesEstimate: fp.estimate,
-    perPiece: costPerPiece(total, fp.qty),
   }
 }
-
-export const costPerPiece = (total: number, pieces: number) => (pieces > 0 ? round2(total / pieces) : 0)

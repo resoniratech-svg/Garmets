@@ -35,8 +35,8 @@ export default function ProductionSlips() {
   if (!p || !s)
     return (
       <div className="p-6">
-        <Link to="/productions" className="font-semibold text-indigo-700">
-          ‹ Productions
+        <Link to="/production" className="font-semibold text-indigo-700">
+          ‹ Production
         </Link>
         <p className="mt-4">Production not found.</p>
       </div>
@@ -66,7 +66,7 @@ export default function ProductionSlips() {
       {/* Controls – not printed */}
       <div className="border-b border-slate-200 bg-white print:hidden">
         <div className="mx-auto max-w-5xl px-4 py-4">
-          <Link to={`/productions/${p.id}`} className="inline-flex min-h-11 items-center text-sm font-semibold text-indigo-700">
+          <Link to={`/production/${p.id}`} className="inline-flex min-h-11 items-center text-sm font-semibold text-indigo-700">
             ‹ {p.no}
           </Link>
           <h1 className="text-2xl font-bold text-slate-900">Size slips</h1>

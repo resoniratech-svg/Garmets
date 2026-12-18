@@ -235,7 +235,7 @@ export function Combo({
 
 export function Select({ className, children, ...rest }: ComponentProps<'select'>) {
   return (
-    <select className={cx(inputCls, 'pr-8', className)} {...rest}>
+    <select className={cx(inputCls.replace('block ', ''), 'h-11 pr-8', className)} {...rest}>
       {children}
     </select>
   )
@@ -400,7 +400,7 @@ export function DataList<T>({
           </div>
         ))}
       </div>
-      <div className="hidden overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm md:block">
+      <div className="hidden overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm md:block">
         <table className="w-full text-left text-sm">
           <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
             <tr>

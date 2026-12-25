@@ -2,7 +2,7 @@ import { Link, useNavigate } from 'react-router'
 import { CheckLine } from '../../components/shared'
 import { ActionBar, Button, DataList, EmptyState, PageTitle, useRun } from '../../components/ui'
 import { inwardDate, inwardFabricTotals, inwardUnit, pieceUsed } from '../../data/derived'
-import { fmtDate, qty } from '../../data/format'
+import { fmtDate, num3, qty } from '../../data/format'
 import { useData } from '../../data/store'
 import type { Inward } from '../../data/types'
 
@@ -11,7 +11,18 @@ const pieceCount = (i: Inward) => {
   const r = i.pieces.length - l
   return [l && `${l} lump${l > 1 ? 's' : ''}`, r && `${r} roll${r > 1 ? 's' : ''}`].filter(Boolean).join(' · ')
 }
-const total = (i: Inward) => i.pieces.reduce((s, p) => s + p.qty, 0)
+const formatInwardQuantities = (i: Inward) => {
+  const sum = inwardFabricTotals(i)
+  const parts = [
+    sum.totalKg > 0 ? `${num3(sum.totalKg)} KG` : '',
+    sum.totalM > 0 ? `${num3(sum.totalM)} MTR` : '',
+  ].filter(Boolean)
+  return parts.length ? parts.join(' + ') : qty(0, inwardUnit(i))
+}
+const billMatchedTotal = (i: Inward) => {
+  const sum = inwardFabricTotals(i)
+  return inwardUnit(i) === 'kg' ? sum.totalKg : sum.totalM
+}
 const fabricNames = (i: Inward) => {
   const names = (i.fabrics ?? []).map((f) => f.name).filter(Boolean)
   return names.length ? names.join(', ') : i.fabric || '—'
@@ -73,18 +84,22 @@ export default function InwardList() {
             },
             {
               label: 'Pieces',
-              cell: (i) => {
-                const u = inwardUnit(i)
-                const sum = inwardFabricTotals(i)
-                return `${pieceCount(i)} · ${qty(sum.totalQty, u)}`
-              },
+              cell: (i) => `${pieceCount(i)} · ${formatInwardQuantities(i)}`,
             },
-            { label: 'Check', cell: (i) => <CheckLine total={total(i)} bill={i.billQty} measure={inwardUnit(i)} compact /> },
+            { label: 'Check', cell: (i) => <CheckLine total={billMatchedTotal(i)} bill={i.billQty} measure={inwardUnit(i)} compact /> },
             {
               label: 'Actions',
               className: 'text-right',
               cell: (i) => (
                 <div className="flex justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                  <Button
+                    variant="secondary"
+                    className="!min-h-8 !px-2.5 text-xs"
+                    onClick={() => navigate(`/inward/${i.id}/print`)}
+                    title="Print Inward / Invoice / Packing Slip"
+                  >
+                    🖨 Print
+                  </Button>
                   <Button
                     variant="secondary"
                     className="!min-h-8 !px-2.5 text-xs"
@@ -116,12 +131,19 @@ export default function InwardList() {
                       {i.no} · GRD {fmtDate(inwardDate(i))}
                     </div>
                   </div>
-                  <CheckLine total={total(i)} bill={i.billQty} measure={u} compact />
+                  <CheckLine total={billMatchedTotal(i)} bill={i.billQty} measure={u} compact />
                 </div>
                 <div className="mt-2 text-sm text-slate-700">
-                  {fabricNames(i)} · {pieceCount(i)} · <span className="font-semibold">{qty(total(i), u)}</span>
+                  {fabricNames(i)} · {pieceCount(i)} · <span className="font-semibold">{formatInwardQuantities(i)}</span>
                 </div>
                 <div className="mt-2 flex gap-2 border-t border-slate-100 pt-2" onClick={(e) => e.stopPropagation()}>
+                  <Button
+                    variant="secondary"
+                    className="!min-h-9 flex-1 text-xs"
+                    onClick={() => navigate(`/inward/${i.id}/print`)}
+                  >
+                    🖨 Print
+                  </Button>
                   <Button
                     variant="secondary"
                     className="!min-h-9 flex-1 text-xs"

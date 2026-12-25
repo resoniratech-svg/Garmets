@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useNavigate, useSearchParams } from 'react-router'
 import {
   BomPerPieceEditor,
   ChargesEditor,
@@ -12,10 +12,10 @@ import {
 } from '../../components/Controls'
 import { SendModal } from '../../components/OwnerModals'
 import { TotalsStrip } from '../../components/ProductionParts'
-import { BackLink } from '../../components/shared'
+import { BackLink, FabricSwatch } from '../../components/shared'
 import { ActionBar, Badge, Button, Card, Combo, cx, EmptyState, Field, Input, NumInput, PageTitle, Segmented, Select, UnitTag, useRun } from '../../components/ui'
 import { nextProductionNo, uid } from '../../data/api'
-import { COLOURS, emptyCharges, emptyProcessCharges, GENDERS, MODELS, PRODUCTION_TYPES, productionTypeInfo, PRODUCTS, SLEEVES, STYLE_STATUSES, UNITS } from '../../data/constants'
+import { COLOURS, emptyCharges, emptyProcessCharges, EXTRA_STYLE_FIELD_SUGGESTIONS, GENDERS, MODELS, PRODUCTION_TYPES, productionTypeInfo, PRODUCTS, SLEEVES, STYLE_STATUSES, unitChargeKey, UNITS } from '../../data/constants'
 import {
   autoTake,
   bomPerPiece,
@@ -24,18 +24,56 @@ import {
   fabricSummaries,
   inwardDate,
   inwardFabricOfPiece,
-  inwardUnit,
   isStopped,
+  jobWorkerNames,
   pieceAvailable,
+  pieceCode,
+  pieceColour,
+  pieceUnit,
   pieceUsed,
   processChargesSummary,
+  resolveVendorRate,
+  round3,
   styleConsumptionForMethod,
   totals,
   withUsed,
 } from '../../data/derived'
-import { fmtDate, measureName, money, num, qty, round2, toNum } from '../../data/format'
+import { fmtDate, measureName, money, num, num3, qty, round2, toNum } from '../../data/format'
 import { useData } from '../../data/store'
-import type { Inward, ManufacturingMethod, Measure, Piece, PieceType, ProcessChargeConfig, ProductionType, StyleDetails, UnitId } from '../../data/types'
+import type { CustomField, Inward, ManufacturingMethod, Measure, Piece, PieceType, ProcessChargeConfig, ProductionType, StyleDetails, UnitId } from '../../data/types'
+
+interface DraftCuttingEntry {
+  id: string
+  name: string
+  productionType: ProductionType
+  measure: Measure
+  fabricPick: string | null
+  pieceType: PieceType
+  colourFilter: string
+  takeTarget: string
+  takeMap: Record<string, string>
+  styleSearch: string
+  style: StyleDetails
+  fabricTouched: boolean
+  manufacturingMethod: ManufacturingMethod
+  bom: BomDraft[]
+  charges: ChargesDraft
+  processCharges: ProcessChargeConfig[]
+}
+
+const emptyDraftStyle = (): StyleDetails => ({
+  styleName: '',
+  styleId: '',
+  product: '',
+  gender: '',
+  model: '',
+  boxMode: '',
+  status: '',
+  sleeves: '',
+  fabric: '',
+  hiddenFields: [],
+  customFields: [],
+})
 
 const STEPS = ['Fabric', 'Quantity', 'Style', 'BOM & Charges', 'Job Card']
 
@@ -64,63 +102,214 @@ function StepBar({ step, onGo }: { step: number; onGo: (i: number) => void }) {
 }
 
 export default function ProductionNew() {
-  const { db, createProduction } = useData()
+  const { db, createProduction, saveVendorRate } = useData()
   const navigate = useNavigate()
+  const [search] = useSearchParams()
   const run = useRun()
 
-  const [step, setStep] = useState(0)
+  const returnFromId = search.get('returnFrom') ?? ''
+  const leftoverKeysParam = search.get('leftoverKeys') ?? ''
+  const returnedPrefill = useMemo(() => {
+    const picked: { inward: Inward; piece: Piece; fabric: string; measure: Measure; avail: number }[] = []
+    if (leftoverKeysParam) {
+      const wanted = new Set(leftoverKeysParam.split(',').map((s) => s.trim()).filter(Boolean))
+      for (const inw of db.inwards) {
+        for (const pc of inw.pieces) {
+          const k = pieceKey(inw.id, pc.id)
+          if (!wanted.has(k)) continue
+          const avail = pieceAvailable(pc)
+          if (avail > 0.004) {
+            picked.push({
+              inward: inw,
+              piece: pc,
+              fabric: inwardFabricOfPiece(inw, pc).name.trim() || inw.fabric || '',
+              measure: pieceUnit(inw, pc),
+              avail,
+            })
+          }
+        }
+      }
+    }
+    if (returnFromId) {
+      const inw = db.inwards.find(
+        (i) =>
+          i.kind === 'balanceReturn' &&
+          i.productionId === returnFromId &&
+          i.pieces.some((pc) => pieceAvailable(pc) > 0.004),
+      )
+      if (inw) {
+        for (const pc of inw.pieces) {
+          const avail = pieceAvailable(pc)
+          if (avail > 0.004 && !picked.some((x) => x.inward.id === inw.id && x.piece.id === pc.id)) {
+            picked.push({
+              inward: inw,
+              piece: pc,
+              fabric: inwardFabricOfPiece(inw, pc).name.trim() || inw.fabric || '',
+              measure: pieceUnit(inw, pc),
+              avail,
+            })
+          }
+        }
+      }
+    }
+    if (picked.length === 0) return null
+    const first = picked[0]
+    const sameFab = picked.filter(
+      (x) => x.measure === first.measure && x.fabric.toLowerCase() === first.fabric.toLowerCase(),
+    )
+    const totalAvail = round3(sameFab.reduce((s, x) => s + x.avail, 0))
+    return {
+      items: sameFab,
+      inward: first.inward,
+      piece: first.piece,
+      fabric: first.fabric,
+      measure: first.measure,
+      avail: totalAvail,
+    }
+  }, [db.inwards, returnFromId, leftoverKeysParam])
+
+  const [step, setStep] = useState(() => (returnedPrefill ? 2 : 0))
   const [prodNo, setProdNo] = useState(() => nextProductionNo(db))
-  const [productionType, setProductionType] = useState<ProductionType>(() => {
+  const defaultProdType: ProductionType = (() => {
+    if (returnedPrefill) return returnedPrefill.measure === 'm' ? 'woven' : 'knitted'
     const sum = fabricSummaries(db)
     if (sum.some((f) => f.measure === 'kg' && f.left > 0)) return 'knitted'
     if (sum.some((f) => f.measure === 'm' && f.left > 0)) return 'woven'
     return 'knitted'
-  })
-  const [measure, setMeasure] = useState<Measure>(() => productionTypeInfo(productionType).defaultMeasure)
-  const [fabricPick, setFabricPick] = useState<string | null>(null)
-  const [pieceType, setPieceType] = useState<PieceType>('Lump')
-  const [takeTarget, setTakeTarget] = useState('')
-  const [takeMap, setTakeMap] = useState<Record<string, string>>({})
-  const [styleSearch, setStyleSearch] = useState('')
-  const [style, setStyle] = useState<StyleDetails>({
-    styleName: '',
-    styleId: '',
-    product: '',
-    gender: '',
-    model: '',
-    boxMode: '',
-    status: '',
-    sleeves: '',
-    fabric: '',
-  })
-  const [fabricTouched, setFabricTouched] = useState(false)
-  const [manufacturingMethod, setManufacturingMethod] = useState<ManufacturingMethod>('inHouse')
-  const [bom, setBom] = useState<BomDraft[]>([])
-  const [charges, setCharges] = useState<ChargesDraft>(() => toChargesDraft(emptyCharges()))
-  const [processCharges, setProcessCharges] = useState<ProcessChargeConfig[]>(() => emptyProcessCharges())
-  const [units, setUnits] = useState<UnitId[]>(() => productionTypeInfo(productionType).defaultUnits)
+  })()
+
+  const makeBlankDraft = (idx: number, useReturned = false): DraftCuttingEntry => {
+    const pt = useReturned && returnedPrefill ? (returnedPrefill.measure === 'm' ? 'woven' : 'knitted') : defaultProdType
+    const m = useReturned && returnedPrefill ? returnedPrefill.measure : productionTypeInfo(pt).defaultMeasure
+    return {
+      id: uid(),
+      name: `Cut #${idx}`,
+      productionType: pt,
+      measure: m,
+      fabricPick: useReturned && returnedPrefill ? returnedPrefill.fabric : null,
+      pieceType: useReturned && returnedPrefill ? returnedPrefill.piece.type : 'Lump',
+      colourFilter: 'All',
+      takeTarget: useReturned && returnedPrefill ? String(returnedPrefill.avail) : '',
+      takeMap:
+        useReturned && returnedPrefill
+          ? Object.fromEntries(returnedPrefill.items.map((x) => [pieceKey(x.inward.id, x.piece.id), String(x.avail)]))
+          : {},
+      styleSearch: '',
+      style: emptyDraftStyle(),
+      fabricTouched: false,
+      manufacturingMethod: 'inHouse',
+      bom: [],
+      charges: toChargesDraft(emptyCharges()),
+      processCharges: emptyProcessCharges(),
+    }
+  }
+
+  const [drafts, setDrafts] = useState<DraftCuttingEntry[]>(() => [makeBlankDraft(1, true)])
+  const [activeCutIdx, setActiveCutIdx] = useState(0)
+  const active = drafts[activeCutIdx] ?? drafts[0]
+
+  const patchActive = (updater: Partial<DraftCuttingEntry> | ((cur: DraftCuttingEntry) => DraftCuttingEntry)) => {
+    setDrafts((list) =>
+      list.map((d, i) => (i === activeCutIdx ? (typeof updater === 'function' ? updater(d) : { ...d, ...updater }) : d)),
+    )
+  }
+
+  const {
+    productionType,
+    measure,
+    fabricPick,
+    pieceType,
+    colourFilter,
+    takeTarget,
+    takeMap,
+    styleSearch,
+    style,
+    fabricTouched,
+    manufacturingMethod,
+    bom,
+    charges,
+    processCharges,
+  } = active
+
+  const setMeasure = (v: Measure) => patchActive({ measure: v })
+  const setFabricPick = (v: string | null) => patchActive({ fabricPick: v })
+  const setPieceType = (v: PieceType) => patchActive({ pieceType: v })
+  const setColourFilter = (v: string) => patchActive({ colourFilter: v })
+  const setTakeTarget = (v: string) => patchActive({ takeTarget: v })
+  const setTakeMap = (v: Record<string, string>) => patchActive({ takeMap: v })
+  const setStyleSearch = (v: string) => patchActive({ styleSearch: v })
+  const setStyle = (v: StyleDetails | ((s: StyleDetails) => StyleDetails)) =>
+    patchActive((cur) => ({ ...cur, style: typeof v === 'function' ? v(cur.style) : v }))
+  const setFabricTouched = (v: boolean) => patchActive({ fabricTouched: v })
+  const setManufacturingMethod = (v: ManufacturingMethod) => patchActive({ manufacturingMethod: v })
+  const setBom = (v: BomDraft[]) => patchActive({ bom: v })
+  const setCharges = (v: ChargesDraft) => patchActive({ charges: v })
+  const setProcessCharges = (v: ProcessChargeConfig[]) => patchActive({ processCharges: v })
+
+  const [units, setUnits] = useState<UnitId[]>(() => productionTypeInfo(defaultProdType).defaultUnits)
+  const [jobCardPerson, setJobCardPerson] = useState<'own' | string>('own')
+  const [addingWorker, setAddingWorker] = useState(false)
+  const [newWorkerName, setNewWorkerName] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
+  const [expandedInwards, setExpandedInwards] = useState<Record<string, boolean>>(() =>
+    returnedPrefill ? Object.fromEntries(returnedPrefill.items.map((x) => [x.inward.id, true])) : {},
+  )
+  const toggleInward = (inwardId: string) => setExpandedInwards((cur) => ({ ...cur, [inwardId]: !cur[inwardId] }))
   const [created, setCreated] = useState<{ id: string; no: string; miId: string } | null>(null)
   const [sendOpen, setSendOpen] = useState(false)
+
+  const addCuttingDraft = () => {
+    const nextIdx = drafts.length
+    setDrafts((list) => [...list, makeBlankDraft(nextIdx + 1, false)])
+    setActiveCutIdx(nextIdx)
+    setErrors({})
+    setStep(0)
+    window.scrollTo({ top: 0 })
+  }
+
+  const removeCuttingDraft = (idx: number) => {
+    if (drafts.length <= 1) return
+    setDrafts((list) => list.filter((_, i) => i !== idx))
+    setActiveCutIdx((cur) => (cur >= idx ? Math.max(0, cur - 1) : cur))
+    setErrors({})
+  }
+
+  // Quantities already allocated to OTHER cutting entries in this same draft production
+  const allocatedElsewhere = useMemo(() => {
+    const map = new Map<string, number>()
+    drafts.forEach((d, idx) => {
+      if (idx === activeCutIdx) return
+      for (const [k, raw] of Object.entries(d.takeMap)) {
+        const q = toNum(raw)
+        if (q > 0) map.set(k, round2((map.get(k) ?? 0) + q))
+      }
+    })
+    return map
+  }, [drafts, activeCutIdx])
 
   const typeInfo = productionTypeInfo(productionType)
 
   const selectProductionType = (pt: ProductionType) => {
     if (pt === productionType) return
     const info = productionTypeInfo(pt)
-    setProductionType(pt)
-    setUnits(info.defaultUnits)
+    if (drafts.length === 1) setUnits(info.defaultUnits)
     const stock = fabricSummaries(db)
     const hasCurrent = stock.some((f) => f.measure === measure && f.left > 0)
     const hasPreferred = stock.some((f) => f.measure === info.defaultMeasure && f.left > 0)
     const nextMeasure = pt === 'knitted' ? (hasPreferred ? 'kg' : measure) : hasCurrent ? measure : hasPreferred ? info.defaultMeasure : measure
-    if (nextMeasure !== measure) {
-      setMeasure(nextMeasure)
-      setFabricPick(null)
-      setTakeTarget('')
-      setTakeMap({})
-      if (!fabricTouched && !style.masterId) setStyle((s) => ({ ...s, fabric: '' }))
-    }
+    patchActive((cur) => ({
+      ...cur,
+      productionType: pt,
+      ...(nextMeasure !== measure
+        ? {
+            measure: nextMeasure,
+            fabricPick: null,
+            takeTarget: '',
+            takeMap: {},
+            style: !cur.fabricTouched && !cur.style.masterId ? { ...cur.style, fabric: '' } : cur.style,
+          }
+        : {}),
+    }))
     setErrors({})
   }
 
@@ -140,28 +329,37 @@ export default function ProductionNew() {
 
   const selectedFabric = fabrics.find((f) => f.name.toLowerCase() === fabric?.toLowerCase()) ?? null
 
-  // Available pieces of the chosen fabric, grouped by inward, oldest inward first then Sl No
+  // Available pieces of the chosen fabric, grouped by inward, oldest inward first then Sl No (subtracting quantities already allocated in other draft cuttings)
   const allGroups = useMemo(() => {
     if (!fabric) return []
-    const out: { inward: Inward; pieces: { piece: Piece; avail: number; used: number; rate: number }[] }[] = []
+    const out: { inward: Inward; pieces: { piece: Piece; avail: number; otherAllocated: number; used: number; rate: number }[] }[] = []
     const sortedInwards = [...db.inwards].sort(
       (a, b) => inwardDate(a).localeCompare(inwardDate(b)) || a.createdAt.localeCompare(b.createdAt),
     )
     for (const inw of sortedInwards) {
-      if (inwardUnit(inw) !== measure) continue
       const pcs = [...inw.pieces]
         .sort((a, b) => a.sno - b.sno)
-        .filter((pc) => inwardFabricOfPiece(inw, pc).name.trim().toLowerCase() === fabric.toLowerCase() && pieceAvailable(pc) > 0.004)
-        .map((piece) => ({
-          piece,
-          avail: pieceAvailable(piece),
-          used: pieceUsed(piece),
-          rate: inwardFabricOfPiece(inw, piece).price || piece.rate,
-        }))
+        .map((piece) => {
+          const otherAllocated = allocatedElsewhere.get(pieceKey(inw.id, piece.id)) ?? 0
+          const avail = round2(Math.max(0, pieceAvailable(piece) - otherAllocated))
+          return {
+            piece,
+            avail,
+            otherAllocated,
+            used: pieceUsed(piece),
+            rate: inwardFabricOfPiece(inw, piece).price || piece.rate,
+          }
+        })
+        .filter(
+          (x) =>
+            pieceUnit(inw, x.piece) === measure &&
+            inwardFabricOfPiece(inw, x.piece).name.trim().toLowerCase() === fabric.toLowerCase() &&
+            x.avail > 0.004,
+        )
       if (pcs.length > 0) out.push({ inward: inw, pieces: pcs })
     }
     return out
-  }, [db.inwards, measure, fabric])
+  }, [db.inwards, measure, fabric, allocatedElsewhere])
 
   const pieceTypeStats = useMemo(() => {
     const lump = { count: 0, qty: 0 }
@@ -185,13 +383,36 @@ export default function ProductionNew() {
           ? 'Roll'
           : pieceType
 
-  // Only Lumps or only Rolls can be selected in a single production
+  const colourOptions = useMemo(() => {
+    const counts = new Map<string, { count: number; qty: number }>()
+    for (const g of allGroups) {
+      for (const x of g.pieces) {
+        if (x.piece.type !== activePieceType) continue
+        const c = pieceColour(g.inward, x.piece)
+        if (!c) continue
+        const cur = counts.get(c) ?? { count: 0, qty: 0 }
+        cur.count += 1
+        cur.qty = round2(cur.qty + x.avail)
+        counts.set(c, cur)
+      }
+    }
+    return [...counts.entries()].map(([colour, st]) => ({ colour, ...st }))
+  }, [allGroups, activePieceType])
+
+  // Only Lumps or only Rolls can be selected in a single production (and optional colour filter)
   const groups = useMemo(
     () =>
       allGroups
-        .map((g) => ({ ...g, pieces: g.pieces.filter((x) => x.piece.type === activePieceType) }))
+        .map((g) => ({
+          ...g,
+          pieces: g.pieces.filter(
+            (x) =>
+              x.piece.type === activePieceType &&
+              (colourFilter === 'All' || pieceColour(g.inward, x.piece).toLowerCase() === colourFilter.toLowerCase()),
+          ),
+        }))
         .filter((g) => g.pieces.length > 0),
-    [allGroups, activePieceType],
+    [allGroups, activePieceType, colourFilter],
   )
 
   // Flat list of pieces in FIFO order for autoTake
@@ -317,6 +538,8 @@ export default function ProductionNew() {
       colour: st.colour || s.colour,
       gsm: st.gsm || s.gsm,
       width: st.width || s.width,
+      hiddenFields: st.hiddenFields ?? [],
+      customFields: (st.customFields ?? []).map((cf) => ({ ...cf, id: uid() })),
     }))
     if (st.applicableUnits?.length) setUnits(st.applicableUnits)
     // Copy BOM & Charges from the style for this production only
@@ -346,6 +569,50 @@ export default function ProductionNew() {
   const setS = (k: keyof StyleDetails, v: string) => {
     setStyle((s) => ({ ...s, [k]: v, ...(k === 'styleId' || k === 'styleName' ? { masterId: undefined } : {}) }))
     setErrors((e) => ({ ...e, [k]: '' }))
+  }
+
+  const prodStyleFields: [Exclude<keyof StyleDetails, 'masterId' | 'hiddenFields' | 'customFields'>, string, string][] = [
+    ['styleName', 'Style Name', 'e.g. Rock Star'],
+    ['styleId', 'Style ID', 'e.g. T 304'],
+    ['product', 'Product', 'e.g. Cargo Shorts'],
+    ['gender', 'Gender', 'e.g. Men'],
+    ['model', 'Model', 'e.g. Regular'],
+    ['status', 'Status', 'e.g. Regular'],
+    ['sleeves', 'Sleeves', 'e.g. Half'],
+    ['boxMode', 'Box Mode (pieces per box)', 'e.g. 20'],
+    ['fabric', 'Fabric', ''],
+    ['colour', 'Colour', 'e.g. Navy'],
+    ['gsm', 'GSM', 'e.g. 180'],
+    ['width', 'Width', 'e.g. 58"'],
+    ['pattern', 'Pattern / Style', 'e.g. Chest printing'],
+  ]
+  const hiddenProdFields = style.hiddenFields ?? []
+  const customProdFields = style.customFields ?? []
+
+  const hideProdField = (k: Exclude<keyof StyleDetails, 'masterId' | 'hiddenFields' | 'customFields'>) => {
+    setStyle((s) => ({
+      ...s,
+      [k]: '',
+      hiddenFields: (s.hiddenFields ?? []).includes(k) ? s.hiddenFields : [...(s.hiddenFields ?? []), k],
+    }))
+  }
+  const restoreProdField = (k: string) => {
+    setStyle((s) => ({ ...s, hiddenFields: (s.hiddenFields ?? []).filter((x) => x !== k) }))
+  }
+  const addProdCustomField = () => {
+    setStyle((s) => ({ ...s, customFields: [...(s.customFields ?? []), { id: uid(), label: '', value: '' }] }))
+  }
+  const updateProdCustomField = (fieldId: string, patch: Partial<CustomField>) => {
+    setStyle((s) => ({
+      ...s,
+      customFields: (s.customFields ?? []).map((cf) => (cf.id === fieldId ? { ...cf, ...patch } : cf)),
+    }))
+  }
+  const removeProdCustomField = (fieldId: string) => {
+    setStyle((s) => ({
+      ...s,
+      customFields: (s.customFields ?? []).filter((cf) => cf.id !== fieldId),
+    }))
   }
 
   const next = () => {
@@ -382,21 +649,67 @@ export default function ProductionNew() {
     window.scrollTo({ top: 0 })
   }
 
+  const resolveDraftTakes = (d: DraftCuttingEntry) => {
+    const out: { inward: Inward; piece: Piece; takeQty: number; rate: number }[] = []
+    for (const [k, raw] of Object.entries(d.takeMap)) {
+      const q = round2(toNum(raw))
+      if (!(q > 0)) continue
+      const [inwId, pcId] = k.split('/')
+      const inward = db.inwards.find((i) => i.id === inwId)
+      const piece = inward?.pieces.find((p) => p.id === pcId)
+      if (inward && piece) {
+        const fab = inwardFabricOfPiece(inward, piece)
+        out.push({ inward, piece, takeQty: q, rate: fab.price || piece.rate })
+      }
+    }
+    return out
+  }
+
   const save = () => {
+    for (let idx = 0; idx < drafts.length; idx++) {
+      const d = drafts[idx]
+      const takes = resolveDraftTakes(d)
+      if (takes.length === 0) {
+        setActiveCutIdx(idx)
+        setStep(1)
+        setErrors({ pieces: `Select at least one piece for ${d.name}` })
+        return
+      }
+      if (!d.style.styleName.trim() && !d.style.styleId.trim()) {
+        setActiveCutIdx(idx)
+        setStep(2)
+        setErrors({ styleName: `Enter the style name for ${d.name}` })
+        return
+      }
+      const badCharge = d.processCharges.find(
+        (pc) => pc.enabled && pc.rate > 0 && ((pc.basis === 'per_kg' && d.measure !== 'kg') || (pc.basis === 'per_m' && d.measure !== 'm')),
+      )
+      if (badCharge) {
+        setActiveCutIdx(idx)
+        setStep(3)
+        setErrors({ charges: `Cannot mix ${badCharge.basis === 'per_kg' ? 'Per KG' : 'Per Meter'} charge with a ${measureName(d.measure)} cutting entry.` })
+        return
+      }
+    }
+
     let made: { id: string; no: string; miId: string } | null = null
     const ok = run(() => {
+      const cuttingEntries = drafts.map((d) => ({
+        name: d.name,
+        productionType: d.productionType,
+        manufacturingMethod: d.manufacturingMethod,
+        colour: d.style.colour?.trim(),
+        measure: d.measure,
+        takes: resolveDraftTakes(d).map((s) => ({ inwardId: s.inward.id, pieceId: s.piece.id, qty: s.takeQty })),
+        style: { ...d.style, styleName: d.style.styleName.trim(), styleId: d.style.styleId.trim() },
+        bom: fromBomDraft(d.bom),
+        charges: fromChargesDraft(d.charges),
+        processCharges: d.processCharges,
+      }))
       const p = createProduction({
         no: prodNo.trim() || undefined,
-        productionType,
-        manufacturingMethod,
-        colour: style.colour?.trim(),
-        measure,
-        takes: selected.map((s) => ({ inwardId: s.inward.id, pieceId: s.piece.id, qty: s.takeQty })),
-        style: { ...style, styleName: style.styleName.trim(), styleId: style.styleId.trim() },
-        bom: fromBomDraft(bom),
-        charges: fromChargesDraft(charges),
-        processCharges,
         units,
+        cuttingEntries,
       })
       made = { id: p.id, no: p.no, miId: p.miId }
     })
@@ -438,7 +751,7 @@ export default function ProductionNew() {
   return (
     <>
       <BackLink to="/production" label="Production" />
-      <PageTitle title="New Production" sub={`${prodNo.trim() || nextProductionNo(db)} · step ${step + 1} of ${STEPS.length}`} />
+      <PageTitle title="New Production" sub={`${prodNo.trim() || nextProductionNo(db)} · ${drafts.length} cutting entr${drafts.length === 1 ? 'y' : 'ies'} · step ${step + 1} of ${STEPS.length}`} />
       <StepBar
         step={step}
         onGo={(i) => {
@@ -446,6 +759,56 @@ export default function ProductionNew() {
           setStep(i)
         }}
       />
+
+      {/* Cutting Entries switcher strip inside this single Production Order */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200/80 bg-indigo-50/40 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-xs font-bold uppercase tracking-wide text-indigo-900">Cutting entries:</span>
+          {drafts.map((d, idx) => {
+            const dTakes = resolveDraftTakes(d)
+            const dTotals = totals(dTakes.map((s) => ({ qty: s.takeQty, rate: s.rate })))
+            const isAct = idx === activeCutIdx
+            return (
+              <div
+                key={d.id}
+                className={cx(
+                  'inline-flex items-center rounded-lg border text-xs font-semibold transition',
+                  isAct ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm' : 'border-slate-300 bg-white text-slate-700 hover:border-indigo-400',
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveCutIdx(idx)
+                    setErrors({})
+                  }}
+                  className="px-2.5 py-1.5 text-left"
+                >
+                  <span>{d.name}</span>
+                  {dTotals.qty > 0 && (
+                    <span className={cx('ml-1.5 text-[11px]', isAct ? 'text-indigo-100' : 'text-slate-500')}>
+                      ({qty(dTotals.qty, d.measure)})
+                    </span>
+                  )}
+                </button>
+                {drafts.length > 1 && (
+                  <button
+                    type="button"
+                    aria-label={`Remove ${d.name}`}
+                    onClick={() => removeCuttingDraft(idx)}
+                    className={cx('pr-2 text-sm leading-none', isAct ? 'text-indigo-200 hover:text-white' : 'text-slate-400 hover:text-red-600')}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            )
+          })}
+        </div>
+        <Button variant="secondary" className="!min-h-8 !px-3 text-xs" onClick={addCuttingDraft}>
+          + Add Cutting Entry
+        </Button>
+      </div>
 
       {/* ---------- 1 Fabric ---------- */}
       {step === 0 && (
@@ -489,6 +852,7 @@ export default function ProductionNew() {
                   if (m === measure) return
                   setMeasure(m)
                   setFabricPick(null)
+                  setColourFilter('All')
                   setTakeTarget('')
                   setTakeMap({})
                   setErrors({})
@@ -518,6 +882,7 @@ export default function ProductionNew() {
                         setErrors({})
                         if (on) return
                         setFabricPick(f.name)
+                        setColourFilter('All')
                         setTakeTarget('')
                         setTakeMap({})
                         if (!fabricTouched && !style.masterId) setStyle((s) => ({ ...s, fabric: '' }))
@@ -555,7 +920,66 @@ export default function ProductionNew() {
 
       {/* ---------- 2 Quantity ---------- */}
       {step === 1 && (
-        <div className="grid gap-4 lg:grid-cols-[1fr_24rem] lg:items-start">
+        <div className="space-y-4">
+          <Card
+            title={`Selected (${selected.length})`}
+            action={
+              selected.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => updateMapAndTarget({})}
+                  className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-red-50 hover:text-red-600"
+                >
+                  Clear all
+                </button>
+              )
+            }
+          >
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="min-w-0 flex-1">
+                {selected.length === 0 ? (
+                  <p className="text-sm text-slate-500">Enter a quantity to take below, or adjust individual pieces.</p>
+                ) : (
+                  <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                    {selected.map(({ piece, takeQty, rate, key }) => (
+                      <span
+                        key={key}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-xs text-slate-800"
+                      >
+                        <span className="font-semibold">
+                          {piece.type} #{piece.sno}
+                        </span>
+                        <span className="tabular-nums text-slate-600">
+                          {num(takeQty)}
+                          {takeQty < piece.qty ? `/${num(piece.qty)}` : ''} {u}
+                        </span>
+                        <span className="font-semibold tabular-nums text-indigo-700">{money(round2(takeQty * rate))}</span>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${piece.type} #${piece.sno}`}
+                          onClick={() => setPieceTake(key, '', piece.qty)}
+                          className="ml-0.5 rounded px-1 text-sm leading-none text-slate-400 hover:bg-red-100 hover:text-red-600"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="shrink-0 lg:w-[26rem]">
+                <TotalsStrip
+                  highlight={2}
+                  items={[
+                    ['Total Qty', qty(t.qty, measure)],
+                    ['Total Cost', money(t.cost)],
+                    ['Average Rate', `${money(t.avg)}/${u}`],
+                  ]}
+                />
+              </div>
+            </div>
+          </Card>
+
           <Card
             title={`Choose quantity${fabric ? ` · ${fabric}` : ''}`}
             action={selectedFabric && <Badge tone="green">{qty(selectedFabric.qty, measure)} left</Badge>}
@@ -577,6 +1001,7 @@ export default function ProductionNew() {
                       onClick={() => {
                         if (on || empty) return
                         setPieceType(pt)
+                        setColourFilter('All')
                         setTakeTarget('')
                         setTakeMap({})
                         setErrors((e) => ({ ...e, pieces: '' }))
@@ -593,6 +1018,29 @@ export default function ProductionNew() {
                 })}
               </div>
             </div>
+
+            {colourOptions.length > 0 && (
+              <div className="mb-4 flex flex-wrap items-center gap-1.5">
+                <span className="mr-1 text-xs font-medium text-slate-500">Colour:</span>
+                {(['All', ...colourOptions.map((c) => c.colour)] as string[]).map((c) => {
+                  const st = colourOptions.find((x) => x.colour === c)
+                  const on = colourFilter.toLowerCase() === c.toLowerCase()
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setColourFilter(c)}
+                      className={cx(
+                        'rounded-full border px-2.5 py-1 text-xs font-semibold transition',
+                        on ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-slate-300 bg-white text-slate-700 hover:border-indigo-400',
+                      )}
+                    >
+                      {c === 'All' ? 'All colours' : `${c} (${st!.count} · ${qty(st!.qty, measure)})`}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
 
             <div className="mb-4 flex flex-wrap items-end gap-4">
               <Field label={`Quantity to take (${u})`} className="min-w-44 flex-1 sm:max-w-xs">
@@ -612,64 +1060,254 @@ export default function ProductionNew() {
             ) : (
               <div className="space-y-4">
                 {groups.map(({ inward, pieces }) => {
+                  const colourImages = db.colourImages ?? {}
+                  const uUpper = measure === 'kg' ? 'KG' : 'MTR'
+                  const isOpen = !!expandedInwards[inward.id]
+                  const inwardAvailTotal = round3(pieces.reduce((s, x) => s + x.avail, 0))
+                  const inwardTakenTotal = round3(
+                    pieces.reduce((s, x) => s + toNum(takeMap[pieceKey(inward.id, x.piece.id)] ?? ''), 0),
+                  )
                   const allTaken = pieces.every((x) => toNum(takeMap[pieceKey(inward.id, x.piece.id)] ?? '') > 0)
+                  const byColour: {
+                    key: string
+                    colour: string
+                    pieces: typeof pieces
+                    availTotal: number
+                  }[] = []
+                  const colourMap = new Map<string, (typeof byColour)[number]>()
+                  for (const x of pieces) {
+                    const c = pieceColour(inward, x.piece) || inwardFabricOfPiece(inward, x.piece).colour || 'Default'
+                    const key = c.trim().toLowerCase()
+                    let cg = colourMap.get(key)
+                    if (!cg) {
+                      cg = { key, colour: c.trim() || 'Default', pieces: [], availTotal: 0 }
+                      colourMap.set(key, cg)
+                      byColour.push(cg)
+                    }
+                    cg.pieces.push(x)
+                    cg.availTotal = round3(cg.availTotal + x.avail)
+                  }
+                  const toggleBatch = (batch: typeof pieces, currentlyAllTaken: boolean) => {
+                    const nextMap = { ...takeMap }
+                    for (const x of batch) {
+                      const k = pieceKey(inward.id, x.piece.id)
+                      if (currentlyAllTaken) delete nextMap[k]
+                      else nextMap[k] = String(x.avail)
+                    }
+                    updateMapAndTarget(nextMap)
+                  }
                   return (
-                    <div key={inward.id} className="rounded-lg border border-slate-200">
-                      <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2">
-                        <div className="min-w-0 text-sm">
-                          <span className="font-semibold text-slate-900">{inward.supplier}</span>
-                          <span className="text-slate-500"> · {inward.no}</span>
-                          <span className="block text-xs text-slate-500">GRD {fmtDate(inwardDate(inward))}</span>
-                        </div>
+                    <div key={inward.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                      <div
+                        onClick={() => toggleInward(inward.id)}
+                        className="flex cursor-pointer flex-wrap items-center justify-between gap-2 bg-slate-50 px-3.5 py-2.5 transition-colors hover:bg-slate-100/80"
+                      >
                         <button
                           type="button"
-                          className="min-h-11 shrink-0 rounded-lg px-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
-                          onClick={() => {
-                            const nextMap = { ...takeMap }
-                            for (const x of pieces) {
-                              const k = pieceKey(inward.id, x.piece.id)
-                              if (allTaken) delete nextMap[k]
-                              else nextMap[k] = String(x.avail)
-                            }
-                            updateMapAndTarget(nextMap)
+                          aria-expanded={isOpen}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            toggleInward(inward.id)
                           }}
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                         >
-                          {allTaken ? 'Untick all' : 'Tick all'}
+                          <svg
+                            viewBox="0 0 20 20"
+                            fill="currentColor"
+                            aria-hidden="true"
+                            className={cx('size-4 shrink-0 text-slate-500 transition-transform', isOpen && 'rotate-90 text-indigo-600')}
+                          >
+                            <path
+                              fillRule="evenodd"
+                              d="M7.22 4.22a.75.75 0 0 1 1.06 0l5.25 5.25a.75.75 0 0 1 0 1.06l-5.25 5.25a.75.75 0 1 1-1.06-1.06L11.94 10 7.22 5.28a.75.75 0 0 1 0-1.06Z"
+                              clipRule="evenodd"
+                            />
+                          </svg>
+                          <div className="min-w-0 text-sm">
+                            <span className="font-semibold text-slate-900">{inward.supplier}</span>
+                            <span className="text-slate-500"> · {inward.no}</span>
+                            <span className="block text-xs text-slate-500">
+                              GRD {fmtDate(inwardDate(inward))} · {byColour.length} colour{byColour.length === 1 ? '' : 's'} · {pieces.length}{' '}
+                              {activePieceType.toLowerCase()}
+                              {pieces.length === 1 ? '' : 's'}
+                            </span>
+                          </div>
                         </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {inwardTakenTotal > 0 && (
+                            <span className="rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-bold tabular-nums text-indigo-700">
+                              Taking {num3(inwardTakenTotal)} {uUpper}
+                            </span>
+                          )}
+                          <span className="rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-bold tabular-nums text-emerald-700">
+                            {num3(inwardAvailTotal)} {uUpper}
+                          </span>
+                          <button
+                            type="button"
+                            className="min-h-9 shrink-0 rounded-lg border border-indigo-200 bg-white px-3 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              toggleBatch(pieces, allTaken)
+                            }}
+                          >
+                            {allTaken ? 'Untick all' : 'Tick all'}
+                          </button>
+                        </div>
                       </div>
-                      <ul className="divide-y divide-slate-100">
-                        {pieces.map((x) => {
-                          const k = pieceKey(inward.id, x.piece.id)
-                          const val = takeMap[k] ?? ''
-                          const active = toNum(val) > 0
+
+                      {isOpen && (
+                        <div className={cx('grid grid-cols-1 items-start gap-3 border-t border-slate-200 p-3', byColour.length > 1 && 'lg:grid-cols-2')}>
+                        {byColour.map((cg, cIdx) => {
+                          const colourAllTaken = cg.pieces.every((x) => toNum(takeMap[pieceKey(inward.id, x.piece.id)] ?? '') > 0)
+                          const takenTotal = round3(
+                            cg.pieces.reduce((s, x) => s + toNum(takeMap[pieceKey(inward.id, x.piece.id)] ?? ''), 0),
+                          )
                           return (
-                            <li key={x.piece.id} className={cx('flex flex-wrap items-center gap-2 px-3 py-2', active && 'bg-indigo-50/60')}>
-                              <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
-                                <input type="checkbox" className="size-5 shrink-0" checked={active} onChange={() => togglePiece(k, x.avail)} />
-                                <span className="w-5 text-xs text-slate-400">{x.piece.sno}</span>
-                                <span className="w-11 text-sm">{x.piece.type}</span>
-                                <div className="min-w-0 flex-1">
-                                  <span className="text-sm font-semibold text-slate-900">{qty(x.avail, measure)}</span>
-                                  {x.used > 0.004 && <span className="ml-1.5 text-xs text-amber-700">(of {qty(x.piece.qty, measure)})</span>}
-                                  <span className="ml-2 text-xs text-slate-500">@ {money(x.rate)}</span>
-                                  {x.piece.remarks && <span className="block text-xs text-slate-500">{x.piece.remarks}</span>}
+                            <div key={cg.key} className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50/40">
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-2.5 py-2">
+                                <div className="flex items-center gap-2">
+                                  <FabricSwatch colour={cg.colour} image={colourImages[cg.key]} size="sm" showLabel={false} />
+                                  <div className="text-xs font-bold text-slate-900">
+                                    {cIdx + 1}. {cg.colour} · {cg.pieces.length}{' '}
+                                    {cg.pieces.length === 1 ? activePieceType : `${activePieceType}s`}
+                                  </div>
                                 </div>
-                              </label>
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-xs font-medium text-slate-500">Take</span>
-                                <NumInput
-                                  aria-label={`Take qty from piece ${x.piece.sno}`}
-                                  value={val}
-                                  placeholder="0"
-                                  onValue={(v) => setPieceTake(k, v, x.avail)}
-                                  className="!min-h-9 !w-20 bg-white px-2 text-right text-sm font-semibold"
-                                />
-                                <span className="text-xs text-slate-500">{u}</span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {takenTotal > 0 && (
+                                    <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-indigo-700">
+                                      Taking {num3(takenTotal)} {uUpper}
+                                    </span>
+                                  )}
+                                  <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-emerald-700">
+                                    {num3(cg.availTotal)} {uUpper}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleBatch(cg.pieces, colourAllTaken)}
+                                    className="rounded px-2 py-0.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+                                  >
+                                    {colourAllTaken ? 'Untick' : 'Tick all'}
+                                  </button>
+                                </div>
                               </div>
-                            </li>
+
+                              <div className="overflow-x-auto bg-white">
+                                <table className="w-full table-fixed border-collapse text-left text-[11px]">
+                                  <thead className="bg-slate-50/70 text-[10px] uppercase tracking-wide text-slate-600">
+                                    <tr className="border-b border-slate-300">
+                                      <th className="w-7 border-r border-slate-200 px-1 py-1.5 text-center">
+                                        <input
+                                          type="checkbox"
+                                          aria-label={`Select all ${cg.colour} ${activePieceType.toLowerCase()}s`}
+                                          className="size-3.5 cursor-pointer accent-indigo-600"
+                                          checked={colourAllTaken}
+                                          onChange={() => toggleBatch(cg.pieces, colourAllTaken)}
+                                        />
+                                      </th>
+                                      <th className="w-14 whitespace-nowrap border-r border-slate-200 px-2 py-1.5">{activePieceType}</th>
+                                      <th className="whitespace-nowrap border-r border-slate-200 px-2 py-1.5">Bale / Info</th>
+                                      <th className="w-[4.75rem] whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right">Avail ({uUpper})</th>
+                                      <th className="w-14 whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right">Rate</th>
+                                      <th className="w-[4.5rem] whitespace-nowrap px-2 py-1.5 text-right">Take ({u})</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {cg.pieces.map((x, rIdx) => {
+                                      const k = pieceKey(inward.id, x.piece.id)
+                                      const val = takeMap[k] ?? ''
+                                      const active = toNum(val) > 0
+                                      const infoTitle = [
+                                        x.piece.parcelNo ? `Bale No. ${x.piece.parcelNo}` : '',
+                                        x.used > 0.004 ? `(of ${num3(x.piece.qty)})` : '',
+                                        x.piece.remarks ?? '',
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · ')
+                                      return (
+                                        <tr
+                                          key={x.piece.id}
+                                          onClick={() => togglePiece(k, x.avail)}
+                                          className={cx(
+                                            'h-7 cursor-pointer border-b border-slate-200 transition-colors hover:bg-slate-50/70',
+                                            active && 'bg-indigo-50/50 hover:bg-indigo-50/70',
+                                          )}
+                                        >
+                                          <td className="border-r border-slate-200 px-1 text-center" onClick={(e) => e.stopPropagation()}>
+                                            <input
+                                              type="checkbox"
+                                              aria-label={`Select ${x.piece.type} ${rIdx + 1} (#${x.piece.sno})`}
+                                              className="size-3.5 cursor-pointer accent-indigo-600"
+                                              checked={active}
+                                              onChange={() => togglePiece(k, x.avail)}
+                                            />
+                                          </td>
+                                          <td className="whitespace-nowrap border-r border-slate-200 px-2 font-semibold text-slate-700">
+                                            {x.piece.type} {rIdx + 1}
+                                          </td>
+                                          <td
+                                            title={infoTitle || undefined}
+                                            className="truncate whitespace-nowrap border-r border-slate-200 px-2 text-slate-600"
+                                          >
+                                            <span className="mr-1 font-mono text-[10px] text-slate-500">{pieceCode(inward, x.piece)}</span>
+                                            {x.piece.parcelNo && (
+                                              <span className="font-medium text-indigo-700">Bale No. {x.piece.parcelNo}</span>
+                                            )}
+                                            {x.otherAllocated > 0.004 && (
+                                              <span className="ml-1 text-[10px] font-medium text-indigo-600">
+                                                (-{num3(x.otherAllocated)} other cut)
+                                              </span>
+                                            )}
+                                            {x.used > 0.004 && (
+                                              <span className={cx('text-[10px] text-amber-700', x.piece.parcelNo && 'ml-1')}>
+                                                (of {num3(x.piece.qty)})
+                                              </span>
+                                            )}
+                                            {x.piece.remarks && (
+                                              <span className={cx('text-[10px] text-slate-500', (x.piece.parcelNo || x.used > 0.004) && 'ml-1')}>
+                                                · {x.piece.remarks}
+                                              </span>
+                                            )}
+                                          </td>
+                                          <td className="whitespace-nowrap border-r border-slate-200 px-2 text-right font-semibold tabular-nums text-slate-900">
+                                            {num3(x.avail)}
+                                          </td>
+                                          <td className="whitespace-nowrap border-r border-slate-200 px-2 text-right tabular-nums text-slate-600">
+                                            {money(x.rate)}
+                                          </td>
+                                          <td className="bg-white p-0" onClick={(e) => e.stopPropagation()}>
+                                            <NumInput
+                                              aria-label={`Take qty from piece ${x.piece.sno}`}
+                                              value={val}
+                                              placeholder="0"
+                                              onValue={(v) => setPieceTake(k, v, x.avail)}
+                                              className="!min-h-0 h-7 w-full !rounded-none !border-0 !bg-transparent !px-2 !text-right !text-[11px] !font-semibold !tabular-nums !shadow-none focus:!border-0 focus:!bg-indigo-50/40 focus:!ring-1 focus:!ring-inset focus:!ring-indigo-500"
+                                            />
+                                          </td>
+                                        </tr>
+                                      )
+                                    })}
+                                  </tbody>
+                                  <tfoot>
+                                    <tr className="bg-slate-50/90 font-bold text-slate-800">
+                                      <td colSpan={3} className="truncate border-r border-slate-200 px-2 py-1.5">
+                                        Total ({cg.colour})
+                                      </td>
+                                      <td className="whitespace-nowrap border-r border-slate-200 px-1.5 py-1.5 text-right tabular-nums text-emerald-700">
+                                        {num3(cg.availTotal)}
+                                      </td>
+                                      <td className="border-r border-slate-200 px-1.5 py-1.5 text-right text-slate-400">—</td>
+                                      <td className="whitespace-nowrap px-1.5 py-1.5 text-right tabular-nums text-indigo-700">
+                                        {takenTotal > 0 ? `${num3(takenTotal)} ${u}` : '—'}
+                                      </td>
+                                    </tr>
+                                  </tfoot>
+                                </table>
+                              </div>
+                            </div>
                           )
                         })}
-                      </ul>
+                        </div>
+                      )}
                     </div>
                   )
                 })}
@@ -677,51 +1315,27 @@ export default function ProductionNew() {
             )}
             {errors.pieces && <p className="mt-3 text-sm text-red-600">{errors.pieces}</p>}
           </Card>
-
-          <Card title={`Selected (${selected.length})`} className="lg:sticky lg:top-6">
-            {selected.length === 0 ? (
-              <p className="text-sm text-slate-500">Enter a quantity to take above, or adjust individual pieces.</p>
-            ) : (
-              <ul className="divide-y divide-slate-100">
-                {selected.map(({ inward, piece, takeQty, rate, key }) => (
-                  <li key={key} className="flex items-center gap-2 py-2 text-sm">
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium">
-                        {inward.supplier} · {piece.type} #{piece.sno}
-                      </div>
-                      <div className="text-slate-500">
-                        <b>{num(takeQty)}</b>
-                        {takeQty < piece.qty ? ` of ${num(piece.qty)}` : ''} {u} × {money(rate)} ={' '}
-                        <span className="font-semibold text-slate-800">{money(round2(takeQty * rate))}</span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      aria-label="Remove"
-                      onClick={() => setPieceTake(key, '', piece.qty)}
-                      className="grid size-11 shrink-0 place-items-center rounded-lg text-xl text-slate-400 hover:bg-red-50 hover:text-red-600"
-                    >
-                      ×
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <TotalsStrip
-              highlight={2}
-              items={[
-                ['Total Qty', qty(t.qty, measure)],
-                ['Total Cost', money(t.cost)],
-                ['Average Rate', `${money(t.avg)}/${u}`],
-              ]}
-            />
-          </Card>
         </div>
       )}
 
       {/* ---------- 3 Style ---------- */}
       {step === 2 && (
         <div className="space-y-4">
+          {returnedPrefill && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+              <span>
+                Using {returnedPrefill.items.length > 1 ? `${returnedPrefill.items.length} leftover pieces` : 'leftover balance'}:{' '}
+                <b>
+                  {qty(t.qty, measure)}
+                  {measure === 'kg' ? ` (${Math.round(t.qty * 1000)} g)` : ''}
+                </b>{' '}
+                from <b>{[...new Set(returnedPrefill.items.map((x) => x.inward.no))].join(', ')}</b> ({returnedPrefill.fabric})
+              </span>
+              <button type="button" onClick={() => setStep(1)} className="text-xs font-semibold text-emerald-800 underline">
+                Edit selected quantity
+              </button>
+            </div>
+          )}
           <Card title="Pick style from Product Master">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Field label="Search styles">
@@ -825,36 +1439,92 @@ export default function ProductionNew() {
               </div>
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {(
-                [
-                  ['styleName', 'Style Name', 'e.g. Rock Star'],
-                  ['styleId', 'Style ID', 'e.g. T 304'],
-                  ['product', 'Product', 'e.g. Cargo Shorts'],
-                  ['gender', 'Gender', 'e.g. Men'],
-                  ['model', 'Model', 'e.g. Regular'],
-                  ['status', 'Status', 'e.g. Regular'],
-                  ['sleeves', 'Sleeves', 'e.g. Half'],
-                  ['boxMode', 'Box Mode (pieces per box)', 'e.g. 20'],
-                  ['fabric', 'Fabric', ''],
-                  ['colour', 'Colour', 'e.g. Navy'],
-                  ['gsm', 'GSM', 'e.g. 180'],
-                  ['width', 'Width', 'e.g. 58"'],
-                  ['pattern', 'Pattern / Style', 'e.g. Chest printing'],
-                ] as [Exclude<keyof StyleDetails, 'masterId'>, string, string][]
-              ).map(([k, label, ph]) => (
-                <Field key={k} label={label} required={k === 'styleName'} error={errors[k]}>
-                  <Combo
-                    value={style[k] ?? ''}
-                    options={opts[k]}
-                    placeholder={ph}
-                    numeric={k === 'boxMode'}
-                    onValue={(v) => {
-                      if (k === 'fabric') setFabricTouched(true)
-                      setS(k, v)
-                    }}
+              {prodStyleFields
+                .filter(([k]) => !hiddenProdFields.includes(k))
+                .map(([k, label, ph]) => {
+                  const labelEl =
+                    k === 'styleName' ? (
+                      label
+                    ) : (
+                      <span className="flex items-center justify-between gap-2">
+                        <span>{label}</span>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${label} field`}
+                          onClick={() => hideProdField(k)}
+                          className="rounded px-1 text-base leading-none text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          title={`Remove ${label}`}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    )
+                  return (
+                    <Field key={k} label={labelEl} required={k === 'styleName'} error={errors[k]}>
+                      <Combo
+                        value={style[k] ?? ''}
+                        options={opts[k]}
+                        placeholder={ph}
+                        numeric={k === 'boxMode'}
+                        onValue={(v) => {
+                          if (k === 'fabric') setFabricTouched(true)
+                          setS(k, v)
+                        }}
+                      />
+                    </Field>
+                  )
+                })}
+              {customProdFields.map((cf, idx) => (
+                <div key={cf.id} className="space-y-1">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <Combo
+                      aria-label={`Custom field ${idx + 1} name`}
+                      className="!min-h-7 border-dashed bg-slate-50/70 !py-0.5 text-xs font-medium text-slate-700"
+                      value={cf.label}
+                      options={EXTRA_STYLE_FIELD_SUGGESTIONS}
+                      onValue={(v) => updateProdCustomField(cf.id, { label: v })}
+                      placeholder={`Field ${idx + 1} name`}
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Delete field ${cf.label || idx + 1}`}
+                      onClick={() => removeProdCustomField(cf.id)}
+                      className="grid size-7 shrink-0 place-items-center rounded text-base leading-none text-slate-400 hover:bg-red-50 hover:text-red-600"
+                      title="Remove field"
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <Input
+                    aria-label={`${cf.label || `Field ${idx + 1}`} value`}
+                    value={cf.value}
+                    onChange={(e) => updateProdCustomField(cf.id, { value: e.target.value })}
+                    placeholder="Enter value"
                   />
-                </Field>
+                </div>
               ))}
+            </div>
+            <div className="mt-3 space-y-2">
+              {hiddenProdFields.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-medium text-slate-500">Restore field:</span>
+                  {prodStyleFields
+                    .filter(([k]) => hiddenProdFields.includes(k))
+                    .map(([k, label]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => restoreProdField(k)}
+                        className="rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-indigo-400 hover:text-indigo-700"
+                      >
+                        + {label}
+                      </button>
+                    ))}
+                </div>
+              )}
+              <Button variant="secondary" full className="border-dashed" onClick={addProdCustomField}>
+                + Add field
+              </Button>
             </div>
           </Card>
         </div>
@@ -889,22 +1559,224 @@ export default function ProductionNew() {
               measure={measure}
               fabricQty={t.qty}
               pieces={estPieces}
+              styleContext={style}
+              jobCardUnits={units}
             />
             {errors.charges && <p className="mt-2 text-sm text-red-600">{errors.charges}</p>}
           </Card>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/40 px-4 py-3">
+            <div className="text-sm text-slate-700">
+              Need another cutting entry (different colour, fabric, style, or unit) in <b>{prodNo.trim() || nextProductionNo(db)}</b>?
+            </div>
+            <Button variant="secondary" onClick={addCuttingDraft}>
+              + Add Another Cutting Entry
+            </Button>
+          </div>
         </div>
       )}
 
       {/* ---------- 5 Job Card ---------- */}
-      {step === 4 && (
+      {step === 4 && (() => {
+        const workers = jobWorkerNames(db)
+        const draftSummaries = drafts.map((d, idx) => {
+          const dTakes = resolveDraftTakes(d)
+          const dTotals = totals(dTakes.map((s) => ({ qty: s.takeQty, rate: s.rate })))
+          const dBomPc = bomPerPiece(fromBomDraft(d.bom))
+          const dStyle = db.styles.find((x) => x.id === d.style.masterId)
+          const dEstPcs = estimatePieces(dTotals.qty, styleConsumptionForMethod(dStyle, d.manufacturingMethod))
+          const dChargesPc = processChargesSummary(
+            { charges: fromChargesDraft(d.charges), processCharges: d.processCharges, measure: d.measure },
+            dEstPcs,
+            dTotals.qty,
+          ).perPiece
+          const dFabricName =
+            dTakes[0] ? inwardFabricOfPiece(dTakes[0].inward, dTakes[0].piece).name : d.fabricPick || d.style.fabric || '—'
+          return { d, idx, dTakes, dTotals, dBomPc, dChargesPc, dFabricName }
+        })
+        const totalKgQty = round2(draftSummaries.filter((x) => x.d.measure === 'kg').reduce((s, x) => s + x.dTotals.qty, 0))
+        const totalMQty = round2(draftSummaries.filter((x) => x.d.measure === 'm').reduce((s, x) => s + x.dTotals.qty, 0))
+        const totalFabricCostAll = round2(draftSummaries.reduce((s, x) => s + x.dTotals.cost, 0))
+        const syncJobCardPersonToCharges = (target: 'own' | string, nextUnits: UnitId[]) => {
+          const activeChargeKeys = new Set(
+            nextUnits.map((uidKey) => unitChargeKey(uidKey)).filter((k): k is Exclude<typeof k, null> => !!k),
+          )
+          const nextProcs = processCharges.map((pc) => {
+            const inCard = activeChargeKeys.has(pc.key as ReturnType<typeof unitChargeKey> & string)
+            if (!inCard) return pc
+            if (target === 'own') {
+              return { ...pc, enabled: true, doneBy: 'own' as const, vendor: undefined }
+            }
+            const vr = resolveVendorRate(db, target, pc.key, style)
+            const compatBasis = vr && !((vr.basis === 'per_kg' && measure !== 'kg') || (vr.basis === 'per_m' && measure !== 'm'))
+            return {
+              ...pc,
+              enabled: true,
+              doneBy: 'jobWorker' as const,
+              vendor: target,
+              ...(vr && compatBasis ? { rate: vr.rate, basis: vr.basis } : {}),
+            }
+          })
+          setProcessCharges(nextProcs)
+          setCharges(toChargesDraft(Object.fromEntries(nextProcs.map((c) => [c.key, c.enabled && c.basis === 'per_piece' ? c.rate : 0])) as ReturnType<typeof fromChargesDraft>))
+        }
+        const selectPersonForCard = (target: 'own' | string) => {
+          setJobCardPerson(target)
+          syncJobCardPersonToCharges(target, units)
+        }
+        const toggleUnitInCard = (uId: UnitId) => {
+          const nextUnits = units.includes(uId) ? units.filter((v) => v !== uId) : [...units, uId]
+          setUnits(nextUnits)
+          if (jobCardPerson !== 'own') {
+            syncJobCardPersonToCharges(jobCardPerson, nextUnits)
+          }
+        }
+        return (
+        <div className="space-y-4">
+          <Card
+            title={`Cutting Entries in ${prodNo.trim() || nextProductionNo(db)} (${drafts.length})`}
+            action={
+              <Button variant="secondary" className="!min-h-8 !px-3 text-xs" onClick={addCuttingDraft}>
+                + Add Cutting Entry
+              </Button>
+            }
+          >
+            <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <table className="w-full border-collapse text-left text-[11px]">
+                <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-600">
+                  <tr className="border-b border-slate-200">
+                    <th className="px-2 py-1.5 font-semibold whitespace-nowrap">Cutting</th>
+                    <th className="px-2 py-1.5 font-semibold whitespace-nowrap">Fabric &amp; Stock</th>
+                    <th className="px-2 py-1.5 font-semibold whitespace-nowrap">Style · Method</th>
+                    <th className="px-2 py-1.5 text-right font-semibold whitespace-nowrap">BOM + Chg</th>
+                    <th className="px-2 py-1.5 text-right font-semibold whitespace-nowrap">Fabric Cost</th>
+                    <th className="px-2 py-1.5 text-right font-semibold whitespace-nowrap">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {draftSummaries.map(({ d, idx, dTakes, dTotals, dBomPc, dChargesPc, dFabricName }) => (
+                    <tr key={d.id} className={cx('hover:bg-slate-50/70', idx === activeCutIdx && 'bg-indigo-50/30')}>
+                      <td className="px-2 py-1.5 font-semibold text-slate-900 whitespace-nowrap">
+                        {d.name}
+                        <Badge tone={d.measure === 'm' ? 'amber' : 'indigo'} className="ml-1">
+                          {d.measure.toUpperCase()}
+                        </Badge>
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <div className="font-medium text-slate-900">{dFabricName}</div>
+                        <div className="text-[10px] text-slate-500 whitespace-nowrap">
+                          {dTakes.length} pc{dTakes.length === 1 ? '' : 's'} · <b>{qty(dTotals.qty, d.measure)}</b> @ {money(dTotals.avg)}/{d.measure}
+                        </div>
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <div className="font-medium text-slate-900">{d.style.styleName || '—'}</div>
+                        <div className="flex flex-wrap items-center gap-1 text-[10px] text-slate-500">
+                          <span>{d.style.styleId || d.style.product || '—'}</span>
+                          <span>·</span>
+                          <span className={d.manufacturingMethod === 'outside' ? 'font-semibold text-amber-700' : 'text-slate-600'}>
+                            {d.manufacturingMethod === 'outside' ? 'Outside' : 'In-house'}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-2 py-1.5 text-right tabular-nums whitespace-nowrap">
+                        <div className="font-semibold text-slate-900">{money(round2(dBomPc + dChargesPc))}/pc</div>
+                        <div className="text-[10px] text-slate-500">
+                          {money(dBomPc)} + {money(dChargesPc)}
+                        </div>
+                      </td>
+                      <td className="px-2 py-1.5 text-right font-bold tabular-nums whitespace-nowrap text-indigo-700">{money(dTotals.cost)}</td>
+                      <td className="px-2 py-1.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveCutIdx(idx)
+                            setStep(0)
+                          }}
+                          className="mr-2 font-semibold text-indigo-700 hover:underline"
+                        >
+                          Edit
+                        </button>
+                        {drafts.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => removeCuttingDraft(idx)}
+                            className="font-semibold text-red-600 hover:underline"
+                          >
+                            Delete
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+
         <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
           <Card
             title={`Job Card · ${prodNo.trim() || nextProductionNo(db)} · MI${db.nextIssue}`}
             action={<Badge tone={productionType === 'woven' ? 'amber' : 'indigo'}>{typeInfo.label}</Badge>}
           >
+            <div className="mb-3 rounded-lg border border-indigo-200 bg-indigo-50/50 p-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="jobcard-person-select" className="text-xs font-bold uppercase tracking-wide text-indigo-950">
+                  Person for all works in this Job Card
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setAddingWorker((v) => !v)}
+                  className="rounded-full border border-indigo-300 bg-white px-2.5 py-0.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+                >
+                  {addingWorker ? 'Close' : '+ Add person'}
+                </button>
+              </div>
+              <Select
+                id="jobcard-person-select"
+                aria-label="Person for all works in this Job Card"
+                value={jobCardPerson}
+                onChange={(e) => selectPersonForCard(e.target.value)}
+                className="bg-white font-semibold"
+              >
+                <option value="own">In-house</option>
+                {workers.map((w) => (
+                  <option key={w} value={w}>
+                    {w}
+                  </option>
+                ))}
+              </Select>
+              {addingWorker && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <Input
+                    aria-label="New job card person name"
+                    className="!min-h-9 flex-1 bg-white text-sm"
+                    value={newWorkerName}
+                    placeholder="Enter person name (e.g. Ravi)"
+                    onChange={(e) => setNewWorkerName(e.target.value)}
+                  />
+                  <Button
+                    className="!min-h-9 !px-3 text-xs"
+                    onClick={() => {
+                      const n = newWorkerName.trim()
+                      if (!n) return
+                      saveVendorRate({ vendor: n, chargeKey: 'stitching', rate: 0, basis: 'per_piece' })
+                      setNewWorkerName('')
+                      setAddingWorker(false)
+                      selectPersonForCard(n)
+                    }}
+                  >
+                    Add &amp; Assign
+                  </Button>
+                </div>
+              )}
+              <p className="mt-1.5 text-[11px] text-slate-600">
+                The selected person automatically handles all ticked works in this Job Card using their saved charges.
+              </p>
+            </div>
+
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm text-slate-600">
-                Default stages for <b>{typeInfo.label}</b> are pre-selected — tick or untick any unit needed:
+                Tick or untick any work needed for <b>{typeInfo.label}</b>:
               </p>
               {units.join(',') !== typeInfo.defaultUnits.join(',') && (
                 <button
@@ -935,9 +1807,12 @@ export default function ProductionNew() {
                       className="size-5"
                       checked={on}
                       disabled={fixed}
-                      onChange={() => setUnits((us) => (us.includes(x.id) ? us.filter((v) => v !== x.id) : [...us, x.id]))}
+                      onChange={() => toggleUnitInCard(x.id)}
                     />
                     <UnitTag unit={x.id} />
+                    {!fixed && on && jobCardPerson !== 'own' && (
+                      <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">{jobCardPerson}</span>
+                    )}
                     {fixed ? (
                       <span className="ml-auto text-xs text-slate-500">Always · last</span>
                     ) : (
@@ -952,41 +1827,46 @@ export default function ProductionNew() {
           <Card title="Summary">
             <dl className="divide-y divide-slate-100 text-sm">
               <div className="flex justify-between py-2">
-                <dt className="text-slate-600">Production type</dt>
-                <dd className="font-semibold">{typeInfo.label}</dd>
+                <dt className="text-slate-600">Cutting entries</dt>
+                <dd className="font-semibold text-slate-900">{drafts.length}</dd>
               </div>
               <div className="flex justify-between py-2">
-                <dt className="text-slate-600">Fabric taken</dt>
-                <dd className="font-semibold">{qty(t.qty, measure)}</dd>
+                <dt className="text-slate-600">Assigned Person ({active.name})</dt>
+                <dd className="font-semibold text-indigo-700">{jobCardPerson === 'own' ? 'In-house' : `${jobCardPerson} (Outside)`}</dd>
+              </div>
+              {totalKgQty > 0 && (
+                <div className="flex justify-between py-2">
+                  <dt className="text-slate-600">Fabric taken (KG)</dt>
+                  <dd className="font-semibold">{qty(totalKgQty, 'kg')}</dd>
+                </div>
+              )}
+              {totalMQty > 0 && (
+                <div className="flex justify-between py-2">
+                  <dt className="text-slate-600">Fabric taken (Meters)</dt>
+                  <dd className="font-semibold">{qty(totalMQty, 'm')}</dd>
+                </div>
+              )}
+              <div className="flex justify-between py-2">
+                <dt className="text-slate-600">Total fabric cost</dt>
+                <dd className="font-bold text-indigo-700">{money(totalFabricCostAll)}</dd>
               </div>
               <div className="flex justify-between py-2">
-                <dt className="text-slate-600">Average rate</dt>
-                <dd className="font-semibold">
-                  {money(t.avg)}/{u}
-                </dd>
-              </div>
-              <div className="flex justify-between py-2">
-                <dt className="text-slate-600">Fabric cost</dt>
-                <dd className="font-bold text-indigo-700">{money(t.cost)}</dd>
-              </div>
-              <div className="flex justify-between py-2">
-                <dt className="text-slate-600">BOM per piece</dt>
+                <dt className="text-slate-600">Active cut BOM / pc</dt>
                 <dd className="font-semibold">{money(bomPc)}/pc</dd>
               </div>
               <div className="flex justify-between py-2">
-                <dt className="text-slate-600">Charges per piece</dt>
+                <dt className="text-slate-600">Active cut charges / pc</dt>
                 <dd className="font-semibold">{money(chargesPc)}/pc</dd>
               </div>
             </dl>
             <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2.5 text-sm font-medium text-slate-700">
-              Pieces will come from Cutting (Production QTY).
-            </p>
-            <p className="mt-2 text-sm text-slate-500">
-              {style.styleName} / {style.styleId} · {style.product || '—'} · {selected.length} piece{selected.length === 1 ? '' : 's'}
+              Good garment pieces &amp; exact per-cutting + overall cost calculate after Cutting Master entries are submitted.
             </p>
           </Card>
         </div>
-      )}
+        </div>
+        )
+      })()}
 
       <ActionBar>
         {step > 0 && (

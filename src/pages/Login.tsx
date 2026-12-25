@@ -49,7 +49,7 @@ export default function Login() {
             variant="ghost"
             onClick={() => {
               resetDemo()
-              toast.ok('Demo data reset ✓')
+              toast.ok('Demo data reset · all inward stock available ✓')
             }}
           >
             Reset demo data
@@ -58,10 +58,10 @@ export default function Login() {
             variant="ghost"
             onClick={() => {
               clearAll()
-              toast.ok('Started fresh (empty database) ✓')
+              toast.ok('Started over · inwards & saved data kept ✓')
             }}
           >
-            Start fresh (empty)
+            Start over
           </Button>
           <p className="mt-1 w-full text-xs text-slate-400">Demo login · data is saved in this browser only</p>
         </div>

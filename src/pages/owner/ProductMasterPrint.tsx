@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { PRINT_CELL, PrintShell } from '../../components/PrintShell'
 import { cx } from '../../components/ui'
-import { bomPerPiece, chargesPerPiece, currentCode, normCode, PRODUCT_CATEGORIES, styleCategory, withUsed, type ProductCategory } from '../../data/derived'
+import { bomPerPiece, currentCode, normCode, processChargesSummary, PRODUCT_CATEGORIES, styleCategory, withUsed, type ProductCategory } from '../../data/derived'
 import { money, round2 } from '../../data/format'
 import { useData } from '../../data/store'
 
@@ -154,7 +154,7 @@ export default function ProductMasterPrint() {
                 <tbody>
                   {sec.styles.map((s, idx) => {
                     const b = bomPerPiece(s.bom)
-                    const c = chargesPerPiece(s.charges)
+                    const c = processChargesSummary({ charges: s.charges, processCharges: s.processCharges, measure: s.fabricPerPieceUnit ?? 'kg' }, 0, 0).perPiece
                     const std = round2(b + c)
                     return (
                       <tr key={s.id} className="break-inside-avoid">

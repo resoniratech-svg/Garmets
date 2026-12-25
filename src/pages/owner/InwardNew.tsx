@@ -1,38 +1,109 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { BackLink, CheckLine } from '../../components/shared'
-import { ActionBar, Button, Card, Combo, cx, EmptyState, Field, Input, NumInput, PageTitle, Segmented, Select, useRun } from '../../components/ui'
+import { BackLink, CheckLine, FabricSwatch } from '../../components/shared'
+import { ActionBar, Button, Card, Combo, cx, EmptyState, Field, Input, NumInput, PageTitle, Segmented, useRun } from '../../components/ui'
 import { nextInwardNo, uid } from '../../data/api'
 import { COLOURS } from '../../data/constants'
-import { inwardDate, inwardFabricOfPiece, inwardUnit, pieceUsed, withUsed } from '../../data/derived'
-import { fmtDate, money, qty, round2, toNum, todayISO } from '../../data/format'
+import { inwardDate, inwardFabricOfPiece, inwardUnit, pieceColour, pieceUnit, pieceUsed, withUsed } from '../../data/derived'
+import { fmtDate, money, round2, round3, toNum, todayISO } from '../../data/format'
 import { useData } from '../../data/store'
 import type { Inward, Measure, PieceType } from '../../data/types'
 
-interface FabricRow {
-  id: string
-  name: string
-  price: string
-  colour: string
-  gsm: string
-  width: string
-}
-
-interface PieceRow {
+interface RollRow {
   id: string
   existingId?: string
   usedQty?: number
-  fabricId: string
   type: PieceType
   qty: string
+  unit: Measure
   parcelNo: string
-  altQty: string
+  altQty?: number
+  altMeasure?: Measure
   remarks: string
+}
+
+interface ColourGroup {
+  id: string
+  fabricId: string
+  fabricName: string
+  price: string
+  gsm: string
+  width: string
+  colour: string
+  rolls: RollRow[]
+}
+
+const fmtClean = (n: number) => new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 }).format(round3(n))
+
+const parsePastedWeights = (raw: string): number[] =>
+  raw
+    .split(/[\s,;|\t\n]+/)
+    .map((s) => parseFloat(s.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0)
+    .map((n) => round3(n))
+
+function buildInitialGroups(existing: Inward | undefined, defaultUnit: Measure): ColourGroup[] {
+  if (!existing?.pieces?.length) {
+    const firstFab = existing?.fabrics?.[0]
+    return [
+      {
+        id: uid(),
+        fabricId: firstFab?.id || uid(),
+        fabricName: firstFab?.name ?? existing?.fabric ?? '',
+        price: firstFab?.price ? String(firstFab.price) : '',
+        gsm: firstFab?.gsm ?? '',
+        width: firstFab?.width ?? '',
+        colour: firstFab?.colour || 'Black',
+        rolls: [{ id: uid(), type: 'Roll', qty: '', unit: defaultUnit, parcelNo: '', remarks: '' }],
+      },
+    ]
+  }
+  const groups: ColourGroup[] = []
+  const byKey = new Map<string, ColourGroup>()
+  for (const p of existing.pieces) {
+    const fab = inwardFabricOfPiece(existing, p)
+    const fabId = p.fabricId ?? fab.id
+    const colourName = pieceColour(existing, p) || fab.colour?.trim() || ''
+    const key = `${fabId}::${colourName.trim().toLowerCase()}`
+    let g = byKey.get(key)
+    if (!g) {
+      g = {
+        id: uid(),
+        fabricId: fabId,
+        fabricName: fab.name ?? '',
+        price: fab.price ? String(fab.price) : '',
+        gsm: fab.gsm ?? '',
+        width: fab.width ?? '',
+        colour: colourName,
+        rolls: [],
+      }
+      byKey.set(key, g)
+      groups.push(g)
+    }
+    const unit = pieceUnit(existing, p)
+    g.rolls.push({
+      id: p.id,
+      existingId: p.id,
+      usedQty: pieceUsed(p),
+      type: p.type,
+      qty: p.qty ? String(round3(p.qty)) : '',
+      unit,
+      parcelNo: p.parcelNo ?? '',
+      altQty: p.altQty,
+      altMeasure: p.altMeasure,
+      remarks: p.remarks ?? '',
+    })
+  }
+  for (const g of groups) {
+    const last = g.rolls[g.rolls.length - 1]
+    g.rolls.push({ id: uid(), type: last?.type ?? 'Roll', qty: '', unit: last?.unit ?? defaultUnit, parcelNo: '', remarks: '' })
+  }
+  return groups
 }
 
 export default function InwardNew() {
   const { id } = useParams()
-  const { db, addInward, updateInward } = useData()
+  const { db, addInward, updateInward, saveColourImage } = useData()
   const navigate = useNavigate()
   const run = useRun()
 
@@ -72,37 +143,23 @@ export default function InwardNew() {
         },
   )
 
-  const firstFabId = useRef(uid())
-  const [fabrics, setFabrics] = useState<FabricRow[]>(() =>
-    existing?.fabrics?.length
-      ? existing.fabrics.map((x) => ({
-          id: x.id,
-          name: x.name,
-          price: x.price ? String(x.price) : '',
-          colour: x.colour ?? '',
-          gsm: x.gsm ?? '',
-          width: x.width ?? '',
-        }))
-      : [{ id: firstFabId.current, name: '', price: '', colour: '', gsm: '', width: '' }],
+  const [colourGroups, setColourGroups] = useState<ColourGroup[]>(() =>
+    buildInitialGroups(existing, existingUnit),
   )
-  const [rows, setRows] = useState<PieceRow[]>(() =>
-    existing?.pieces?.length
-      ? existing.pieces.map((p) => ({
-          id: p.id,
-          existingId: p.id,
-          usedQty: pieceUsed(p),
-          fabricId: p.fabricId ?? inwardFabricOfPiece(existing, p).id,
-          type: p.type,
-          qty: p.qty ? String(p.qty) : '',
-          parcelNo: p.parcelNo ?? '',
-          altQty: p.altQty ? String(p.altQty) : '',
-          remarks: p.remarks ?? '',
-        }))
-      : [{ id: uid(), fabricId: firstFabId.current, type: 'Lump', qty: '', parcelNo: '', altQty: '', remarks: '' }],
-  )
+
+  const [pasteGroupId, setPasteGroupId] = useState<string | null>(null)
+  const [pasteText, setPasteText] = useState('')
+  const [pasteUnit, setPasteUnit] = useState<Measure>(existingUnit)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const qtyRefs = useRef<Record<string, HTMLInputElement | null>>({})
   const focusNext = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (focusNext.current) {
+      qtyRefs.current[focusNext.current]?.focus()
+      focusNext.current = null
+    }
+  }, [colourGroups])
 
   if (id && !existing) {
     return (
@@ -113,84 +170,197 @@ export default function InwardNew() {
     )
   }
 
-  useEffect(() => {
-    if (focusNext.current) {
-      qtyRefs.current[focusNext.current]?.focus()
-      focusNext.current = null
-    }
-  }, [rows])
-
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => {
     setF((prev) => ({ ...prev, [k]: v }))
     setErrors((e) => ({ ...e, [k]: '' }))
+    if (k === 'billUnit' && !existing) {
+      const nextUnit = v as Measure
+      setColourGroups((gs) =>
+        gs.map((g) => ({
+          ...g,
+          rolls: g.rolls.map((r) => (!r.qty.trim() && !(r.usedQty && r.usedQty > 0.004) ? { ...r, unit: nextUnit } : r)),
+        })),
+      )
+    }
   }
 
-  const setFabric = (id: string, patch: Partial<FabricRow>) => {
-    setFabrics((fs) => fs.map((x) => (x.id === id ? { ...x, ...patch } : x)))
-    setErrors((e) => ({ ...e, fabrics: '' }))
-  }
-
-  const addFabric = () => {
-    setFabrics((fs) => [...fs, { id: uid(), name: '', price: '', colour: '', gsm: '', width: '' }])
-  }
-
-  const removeFabric = (id: string) => {
-    if (fabrics.length <= 1) return
-    const next = fabrics.filter((x) => x.id !== id)
-    setFabrics(next)
-    setRows((rs) => rs.map((r) => (r.fabricId === id ? { ...r, fabricId: next[0]?.id ?? '' } : r)))
-  }
-
-  const setRow = (id: string, patch: Partial<PieceRow>) => {
-    setRows((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r)))
+  const setGroup = (groupId: string, patch: Partial<ColourGroup>) => {
+    setColourGroups((gs) => gs.map((g) => (g.id === groupId ? { ...g, ...patch } : g)))
     setErrors((e) => ({ ...e, pieces: '' }))
   }
 
-  const addRow = (fromRow?: PieceRow) => {
-    const prev = fromRow ?? rows[rows.length - 1]
-    const id = uid()
-    focusNext.current = id
-    setRows((rs) => [
-      ...rs,
+  const addColourGroup = () => {
+    const usedColours = new Set(colourGroups.map((g) => g.colour.trim().toLowerCase()))
+    const nextSuggested = COLOURS.find((c) => !usedColours.has(c.toLowerCase())) ?? ''
+    const prevGroup = colourGroups[colourGroups.length - 1]
+    const rollId = uid()
+    focusNext.current = rollId
+    setColourGroups((gs) => [
+      ...gs,
       {
-        id,
-        fabricId: prev?.fabricId || fabrics[0]?.id || '',
-        type: prev?.type ?? 'Lump',
-        qty: '',
-        parcelNo: prev?.parcelNo ?? '',
-        altQty: '',
-        remarks: '',
+        id: uid(),
+        fabricId: uid(),
+        fabricName: prevGroup?.fabricName ?? '',
+        price: prevGroup?.price ?? '',
+        gsm: prevGroup?.gsm ?? '',
+        width: prevGroup?.width ?? '',
+        colour: nextSuggested,
+        rolls: [{ id: rollId, type: prevGroup?.rolls[0]?.type ?? 'Roll', qty: '', unit: prevGroup?.rolls[0]?.unit ?? f.billUnit, parcelNo: '', remarks: '' }],
       },
     ])
+    setErrors((e) => ({ ...e, pieces: '' }))
   }
 
-  const removeRow = (id: string) =>
-    setRows((rs) => {
-      const target = rs.find((r) => r.id === id)
-      if (target?.usedQty && target.usedQty > 0.004) return rs
-      return rs.length > 1 ? rs.filter((r) => r.id !== id) : rs
-    })
+  const removeColourGroup = (groupId: string) => {
+    if (colourGroups.length <= 1) return
+    const target = colourGroups.find((g) => g.id === groupId)
+    if (!target) return
+    if (target.rolls.some((r) => (r.usedQty ?? 0) > 0.004)) return
+    setColourGroups((gs) => gs.filter((g) => g.id !== groupId))
+    if (pasteGroupId === groupId) setPasteGroupId(null)
+    setErrors((e) => ({ ...e, pieces: '' }))
+  }
 
-  const validFabrics = fabrics.filter((x) => x.name.trim())
-  const filled = rows.filter((r) => toNum(r.qty) > 0)
-  const totalQty = round2(filled.reduce((s, r) => s + toNum(r.qty), 0))
-  const unitLabel = f.billUnit === 'kg' ? 'Kgs' : 'Meters'
+  const setRoll = (groupId: string, rollId: string, patch: Partial<RollRow>) => {
+    setColourGroups((gs) =>
+      gs.map((g) => {
+        if (g.id !== groupId) return g
+        const nextRolls = g.rolls.map((r) => (r.id === rollId ? { ...r, ...patch } : r))
+        while (
+          nextRolls.length >= 2 &&
+          !nextRolls[nextRolls.length - 1].qty.trim() &&
+          !nextRolls[nextRolls.length - 1].existingId &&
+          !nextRolls[nextRolls.length - 2].qty.trim() &&
+          !nextRolls[nextRolls.length - 2].existingId
+        ) {
+          nextRolls.pop()
+        }
+        const last = nextRolls[nextRolls.length - 1]
+        if (last && last.qty.trim() !== '') {
+          nextRolls.push({
+            id: uid(),
+            type: last.type ?? 'Roll',
+            qty: '',
+            unit: last.unit ?? f.billUnit,
+            parcelNo: last.parcelNo ?? '',
+            remarks: '',
+          })
+        }
+        return { ...g, rolls: nextRolls }
+      }),
+    )
+    setErrors((e) => ({ ...e, pieces: '' }))
+  }
+
+  const setGroupUnit = (groupId: string, nextUnit: Measure) => {
+    setColourGroups((gs) =>
+      gs.map((g) =>
+        g.id === groupId
+          ? { ...g, rolls: g.rolls.map((r) => ((r.usedQty ?? 0) > 0.004 ? r : { ...r, unit: nextUnit })) }
+          : g,
+      ),
+    )
+    setErrors((e) => ({ ...e, pieces: '' }))
+  }
+
+  const setGroupType = (groupId: string, nextType: PieceType) => {
+    setColourGroups((gs) =>
+      gs.map((g) =>
+        g.id === groupId
+          ? { ...g, rolls: g.rolls.map((r) => ((r.usedQty ?? 0) > 0.004 ? r : { ...r, type: nextType })) }
+          : g,
+      ),
+    )
+    setErrors((e) => ({ ...e, pieces: '' }))
+  }
+
+  const setGroupParcel = (groupId: string, parcelNo: string) => {
+    setColourGroups((gs) =>
+      gs.map((g) => (g.id === groupId ? { ...g, rolls: g.rolls.map((r) => ({ ...r, parcelNo })) } : g)),
+    )
+    setErrors((e) => ({ ...e, pieces: '' }))
+  }
+
+  const addRoll = (groupId: string, fromRoll?: RollRow) => {
+    const group = colourGroups.find((g) => g.id === groupId)
+    const prev = fromRoll ?? group?.rolls[group.rolls.length - 1]
+    const rollId = uid()
+    focusNext.current = rollId
+    setColourGroups((gs) =>
+      gs.map((g) =>
+        g.id === groupId
+          ? {
+              ...g,
+              rolls: [
+                ...g.rolls,
+                {
+                  id: rollId,
+                  type: prev?.type ?? 'Roll',
+                  qty: '',
+                  unit: prev?.unit ?? f.billUnit,
+                  parcelNo: prev?.parcelNo ?? '',
+                  remarks: '',
+                },
+              ],
+            }
+          : g,
+      ),
+    )
+    setErrors((e) => ({ ...e, pieces: '' }))
+  }
+
+  const removeRoll = (groupId: string, rollId: string) => {
+    setColourGroups((gs) =>
+      gs.map((g) => {
+        if (g.id !== groupId || g.rolls.length <= 1) return g
+        const target = g.rolls.find((r) => r.id === rollId)
+        if (target?.usedQty && target.usedQty > 0.004) return g
+        return { ...g, rolls: g.rolls.filter((r) => r.id !== rollId) }
+      }),
+    )
+    setErrors((e) => ({ ...e, pieces: '' }))
+  }
+
+  const applyPasteRolls = (groupId: string) => {
+    const weights = parsePastedWeights(pasteText)
+    if (weights.length === 0) return
+    const targetGroup = colourGroups.find((g) => g.id === groupId)
+    const pasteType: PieceType = targetGroup?.rolls[0]?.type ?? 'Roll'
+    const created: RollRow[] = weights.map((w) => ({
+      id: uid(),
+      type: pasteType,
+      qty: String(w),
+      unit: pasteUnit,
+      parcelNo: '',
+      remarks: '',
+    }))
+    setColourGroups((gs) =>
+      gs.map((g) => {
+        if (g.id !== groupId) return g
+        const nonEmpty = g.rolls.filter((r) => r.qty.trim() !== '' || Boolean(r.existingId))
+        const nextRolls = [
+          ...nonEmpty,
+          ...created,
+          { id: uid(), type: pasteType, qty: '', unit: pasteUnit, parcelNo: '', remarks: '' },
+        ]
+        return { ...g, rolls: nextRolls }
+      }),
+    )
+    setPasteText('')
+    setPasteGroupId(null)
+    setErrors((e) => ({ ...e, pieces: '' }))
+  }
+
   const u = f.billUnit === 'kg' ? 'kg' : 'm'
 
-  const fabricMap = new Map(fabrics.map((x) => [x.id, x]))
-  const perFabricSummary = validFabrics.map((fab) => {
-    const mine = filled.filter((r) => r.fabricId === fab.id)
-    const lumps = mine.filter((r) => r.type === 'Lump').length
-    const rolls = mine.filter((r) => r.type === 'Roll').length
-    const q = round2(mine.reduce((s, r) => s + toNum(r.qty), 0))
-    const val = round2(q * toNum(fab.price))
-    return { ...fab, lumps, rolls, qty: q, val }
-  })
+  const allRolls = colourGroups.flatMap((g) => g.rolls.map((r) => ({ group: g, roll: r })))
+  const validRolls = allRolls.filter(({ roll }) => toNum(roll.qty) > 0)
+  const overallKg = round3(allRolls.reduce((s, { roll }) => (roll.unit === 'kg' ? s + Math.max(0, toNum(roll.qty)) : s), 0))
+  const overallM = round3(allRolls.reduce((s, { roll }) => (roll.unit === 'm' ? s + Math.max(0, toNum(roll.qty)) : s), 0))
+  const billCompareTotal = f.billUnit === 'kg' ? overallKg : overallM
+
   const totalValue = round2(
-    filled.reduce((s, r) => {
-      const fab = fabricMap.get(r.fabricId)
-      return s + toNum(r.qty) * toNum(fab?.price ?? 0)
-    }, 0),
+    validRolls.reduce((s, { group, roll }) => s + toNum(roll.qty) * toNum(group.price), 0),
   )
   const billAmt = toNum(f.billAmount)
   const valueDiff = round2(totalValue - billAmt)
@@ -201,13 +371,55 @@ export default function InwardNew() {
     if (!f.no.trim()) e.no = 'Required'
     if (!f.supplier.trim()) e.supplier = 'Required'
     if (!(toNum(f.billQty) > 0)) e.billQty = 'Enter the bill quantity'
-    if (validFabrics.length === 0) e.fabrics = 'Add at least one fabric with a name'
-    if (filled.length === 0) e.pieces = 'Add at least one piece with a quantity'
-    else if (filled.some((r) => !fabricMap.get(r.fabricId)?.name.trim())) {
-      e.pieces = 'Every piece needs a Particular (fabric)'
+
+    const missingColour = colourGroups.find((g) => !g.colour.trim())
+    const emptyColourGroup = colourGroups.find((g) => !g.rolls.some((r) => toNum(r.qty) > 0))
+    const invalidRoll = colourGroups.some((g) =>
+      g.rolls.some((r, idx) => {
+        const isTrailingBlank = idx === g.rolls.length - 1 && !r.qty.trim() && !r.existingId
+        if (isTrailingBlank) return false
+        return !(toNum(r.qty) > 0)
+      }),
+    )
+    const missingFabric = colourGroups.find((g) => !g.fabricName.trim())
+
+    if (colourGroups.length === 0 || validRolls.length === 0) {
+      e.pieces = 'Add at least one colour group and roll weight'
+    } else if (missingColour) {
+      e.pieces = 'Every colour box needs a colour name'
+    } else if (missingFabric) {
+      e.pieces = `Enter Fabric Name for ${missingFabric.colour.trim() || 'every colour'}`
+    } else if (emptyColourGroup) {
+      e.pieces = `Enter at least one roll quantity for ${emptyColourGroup.colour.trim() || 'every colour'}`
+    } else if (invalidRoll) {
+      e.pieces = 'Every entered roll must be greater than 0 (delete any unwanted blank rows)'
     }
+
     setErrors(e)
     if (Object.values(e).some(Boolean)) return
+
+    // Deduplicate fabric specs across colour boxes while preserving per-colour distinct rates/fabrics/GSM/widths
+    const fabricBySpec = new Map<string, { id: string; name: string; price: number; gsm?: string; width?: string }>()
+    const fabricIdByGroup = new Map<string, string>()
+    for (const g of colourGroups) {
+      const name = g.fabricName.trim()
+      const price = toNum(g.price)
+      const gsm = g.gsm.trim()
+      const width = g.width.trim()
+      const specKey = `${name.toLowerCase()}|${round2(price)}|${gsm.toLowerCase()}|${width.toLowerCase()}`
+      let entry = fabricBySpec.get(specKey)
+      if (!entry) {
+        entry = {
+          id: g.fabricId || uid(),
+          name,
+          price,
+          ...(gsm ? { gsm } : {}),
+          ...(width ? { width } : {}),
+        }
+        fabricBySpec.set(specKey, entry)
+      }
+      fabricIdByGroup.set(g.id, entry.id)
+    }
 
     let saved: Inward | null = null
     const payload = {
@@ -223,29 +435,26 @@ export default function InwardNew() {
       billAmount: billAmt,
       billUnit: f.billUnit,
       billQty: toNum(f.billQty),
-      fabrics: validFabrics.map((x) => ({
-        id: x.id,
-        name: x.name.trim(),
-        price: toNum(x.price),
-        ...(x.colour.trim() ? { colour: x.colour.trim() } : {}),
-        ...(x.gsm.trim() ? { gsm: x.gsm.trim() } : {}),
-        ...(x.width.trim() ? { width: x.width.trim() } : {}),
-      })),
-      pieces: filled.map((r) => ({
-        ...(r.existingId ? { id: r.existingId } : {}),
-        fabricId: r.fabricId,
-        type: r.type,
-        qty: toNum(r.qty),
-        ...(r.parcelNo.trim() ? { parcelNo: r.parcelNo.trim() } : {}),
-        ...(toNum(r.altQty) > 0 ? { altQty: toNum(r.altQty), altMeasure: f.billUnit === 'kg' ? ('m' as const) : ('kg' as const) } : {}),
-        remarks: r.remarks.trim(),
+      fabrics: [...fabricBySpec.values()],
+      pieces: validRolls.map(({ group, roll }) => ({
+        ...(roll.existingId ? { id: roll.existingId } : {}),
+        fabricId: fabricIdByGroup.get(group.id) ?? group.fabricId,
+        type: roll.type,
+        qty: round3(toNum(roll.qty)),
+        unit: roll.unit,
+        colour: group.colour.trim(),
+        ...(roll.parcelNo.trim() ? { parcelNo: roll.parcelNo.trim() } : {}),
+        ...(roll.altQty && roll.altQty > 0 ? { altQty: roll.altQty, altMeasure: roll.altMeasure } : {}),
+        remarks: roll.remarks.trim(),
       })),
     }
     const ok = run(
       () => {
         saved = existing ? updateInward(existing.id, payload) : addInward(payload)
       },
-      existing ? `Inward ${f.no.trim()} updated ✓` : `Inward ${f.no.trim()} saved ✓ · ${filled.length} pieces added to Fabric Master`,
+      existing
+        ? `Inward ${f.no.trim()} updated ✓`
+        : `Inward ${f.no.trim()} saved ✓ · ${validRolls.length} rolls across ${colourGroups.length} colours added`,
     )
     if (ok && saved) {
       navigate(openPrint ? `/inward/${(saved as Inward).id}/packing-slip` : existing ? `/inward/${(saved as Inward).id}` : '/inward')
@@ -263,16 +472,17 @@ export default function InwardNew() {
       ...db.styles.map((s) => s.fabric),
     ],
   )
+  const colourImages = db.colourImages ?? {}
 
   return (
     <>
       <BackLink to={existing ? `/inward/${existing.id}` : '/inward'} label={existing ? existing.no : 'Inward'} />
       <PageTitle
         title={existing ? `Edit ${existing.no}` : 'New Inward'}
-        sub={existing ? `${existing.supplier} · GRD ${fmtDate(inwardDate(existing))}` : 'Fabric bought · Packing Slip'}
+        sub={existing ? `${existing.supplier} · GRD ${fmtDate(inwardDate(existing))}` : 'Fabric bought · Colour-wise Roll Entry'}
       />
 
-      {/* 2.1 Card "Bill & transport details" — exact order 1..11 */}
+      {/* 1. Bill & transport details */}
       <Card title="Bill & transport details">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Goods Received Date (GRD)" required error={errors.grd}>
@@ -324,212 +534,352 @@ export default function InwardNew() {
         </div>
       </Card>
 
-      {/* 2.2 Card "Fabrics in this bill" */}
-      <Card title="Fabrics in this bill" className="mt-4">
-        <div className="space-y-3">
-          {fabrics.map((fab, idx) => (
-            <div key={fab.id} className="grid grid-cols-2 items-end gap-2 rounded-lg border border-slate-100 bg-slate-50/40 p-2.5 sm:grid-cols-[1.5fr_9rem_9rem_7rem_7rem_2.75rem]">
-              <Field label={idx === 0 ? 'Fabric Name' : `Fabric ${idx + 1} Name`} required={idx === 0} className="col-span-2 sm:col-span-1">
-                <Combo value={fab.name} options={knownFabrics} onValue={(v) => setFabric(fab.id, { name: v })} placeholder="e.g. Dot Net" />
-              </Field>
-              <Field label={`Price (₹/${u})`}>
-                <NumInput value={fab.price} onValue={(v) => setFabric(fab.id, { price: v })} placeholder="e.g. 180" />
-              </Field>
-              <Field label="Colour">
-                <Combo value={fab.colour} options={COLOURS} onValue={(v) => setFabric(fab.id, { colour: v })} placeholder="e.g. Navy" />
-              </Field>
-              <Field label="GSM">
-                <Input value={fab.gsm} onChange={(e) => setFabric(fab.id, { gsm: e.target.value })} placeholder="e.g. 180" />
-              </Field>
-              <Field label="Width">
-                <Input value={fab.width} onChange={(e) => setFabric(fab.id, { width: e.target.value })} placeholder="e.g. 58&quot;" />
-              </Field>
-              <button
-                type="button"
-                aria-label={`Remove fabric ${idx + 1}`}
-                disabled={fabrics.length === 1}
-                onClick={() => removeFabric(fab.id)}
-                className="grid size-11 place-items-center rounded-lg text-xl text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
-              >
-                ×
-              </button>
-            </div>
-          ))}
-        </div>
-        {errors.fabrics && <p className="mt-2 text-sm text-red-600">{errors.fabrics}</p>}
-        <Button variant="secondary" className="mt-3 border-dashed" onClick={addFabric}>
-          + Add fabric
-        </Button>
-      </Card>
-
-      {/* 2.3 Card "Pieces": this is also the Packing Slip */}
+      {/* 2. Colour-wise Fabric Roll Details */}
       <Card
         className="mt-4"
-        title={`Pieces · Packing Slip (${filled.length})`}
-        action={<span className="text-xs text-slate-500">Enter after {unitLabel} adds the next row</span>}
+        title="Fabric Roll Details"
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
+              Colour-wise
+            </span>
+            <Button variant="secondary" className="!min-h-9 !px-3 text-xs font-semibold" onClick={addColourGroup}>
+              + Add Colour
+            </Button>
+          </div>
+        }
       >
-        <div className="hidden grid-cols-[2rem_minmax(8rem,1.2fr)_7.5rem_6rem_5.5rem_5.5rem_minmax(7rem,1.2fr)_2.5rem] items-center gap-2 px-1 pb-1 text-xs font-semibold uppercase tracking-wide text-slate-500 md:grid">
-          <span>Sl No</span>
-          <span>Particular</span>
-          <span>Lump / Roll</span>
-          <span>{unitLabel}</span>
-          <span>Parcel</span>
-          <span>{f.billUnit === 'kg' ? 'Eqv (m)' : 'Eqv (kg)'}</span>
-          <span>Remarks</span>
-          <span />
-        </div>
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {colourGroups.map((group, gIdx) => {
+            const hasUsedRoll = group.rolls.some((r) => (r.usedQty ?? 0) > 0.004)
+            const groupUnit: Measure = group.rolls[0]?.unit ?? f.billUnit
+            const groupType: PieceType = group.rolls[0]?.type ?? 'Roll'
+            const groupUnitCode = groupUnit === 'kg' ? 'kg' : 'm'
+            const groupKg = round3(group.rolls.reduce((s, r) => (r.unit === 'kg' ? s + Math.max(0, toNum(r.qty)) : s), 0))
+            const groupM = round3(group.rolls.reduce((s, r) => (r.unit === 'm' ? s + Math.max(0, toNum(r.qty)) : s), 0))
+            const colourKey = group.colour.trim().toLowerCase()
+            const savedImg = colourKey ? colourImages[colourKey] : undefined
+            const isPasteOpen = pasteGroupId === group.id
 
-        <div className="space-y-3 md:space-y-2">
-          {rows.map((r, i) => (
-            <div
-              key={r.id}
-              className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 p-3 md:grid-cols-[2rem_minmax(8rem,1.2fr)_7.5rem_6rem_5.5rem_5.5rem_minmax(7rem,1.2fr)_2.5rem] md:items-center md:border-0 md:p-0"
-            >
-              <div className="flex items-center justify-between md:justify-center">
-                <span className="text-xs font-semibold uppercase text-slate-400 md:hidden">Sl No #{i + 1}</span>
-                <span className="hidden text-sm font-medium text-slate-500 md:inline">{i + 1}</span>
-              </div>
-              <div className="flex justify-end md:hidden">
-                <button
-                  type="button"
-                  aria-label={`Remove piece ${i + 1}`}
-                  onClick={() => removeRow(r.id)}
-                  disabled={rows.length === 1 || (r.usedQty ?? 0) > 0.004}
-                  className="grid size-9 place-items-center rounded-lg text-xl text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
-                >
-                  ×
-                </button>
-              </div>
+            return (
+              <div key={group.id} className="flex flex-col rounded-xl border border-slate-200 bg-white">
+                {/* Single-colour header: Left Swatch + Colour Name underneath | Right 4 Fabric Fields */}
+                <div className="flex items-start gap-3 rounded-t-xl border-b border-slate-200 bg-slate-50/70 p-3">
+                  <div className="flex w-28 shrink-0 flex-col items-center gap-1.5">
+                    <div className="relative">
+                      <span className="absolute -left-1.5 -top-1.5 z-10 grid size-5 place-items-center rounded-full bg-indigo-600 text-[10px] font-bold text-white shadow-xs">
+                        {gIdx + 1}
+                      </span>
+                      <FabricSwatch
+                        colour={group.colour}
+                        image={savedImg}
+                        size="compact"
+                        showLabel={false}
+                        onUpload={colourKey ? (dataUrl) => saveColourImage(group.colour, dataUrl) : undefined}
+                        onClear={savedImg && colourKey ? () => saveColourImage(group.colour, '') : undefined}
+                      />
+                    </div>
+                    <div className="w-full">
+                      <Combo
+                        aria-label={`Colour ${gIdx + 1} name`}
+                        value={group.colour}
+                        options={COLOURS}
+                        placeholder="Colour"
+                        onValue={(v) => setGroup(group.id, { colour: v })}
+                        className="!min-h-8 h-8 text-center text-xs font-bold uppercase tracking-wide"
+                      />
+                    </div>
+                  </div>
 
-              <div className="col-span-2 md:col-span-1">
-                <span className="mb-1 block text-xs font-medium text-slate-500 md:hidden">Particular</span>
-                <Select
-                  aria-label={`Piece ${i + 1} particular`}
-                  value={r.fabricId}
-                  onChange={(e) => setRow(r.id, { fabricId: e.target.value })}
-                >
-                  {fabrics.map((fab, fi) => (
-                    <option key={fab.id} value={fab.id}>
-                      {fab.name.trim() || `Fabric ${fi + 1} (unnamed)`}
-                    </option>
-                  ))}
-                </Select>
-              </div>
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="mb-0.5 block text-[11px] font-medium text-slate-600">
+                          Fabric Name <span className="text-red-600">*</span>
+                        </label>
+                        <Combo
+                          aria-label={`Colour ${gIdx + 1} fabric name`}
+                          value={group.fabricName}
+                          options={knownFabrics}
+                          placeholder="e.g. ZURIC 4 way lycra"
+                          onValue={(v) => setGroup(group.id, { fabricName: v })}
+                          className="!min-h-8 h-8 text-xs font-medium"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-0.5 block text-[11px] font-medium text-slate-600">
+                          Unit Price (₹/{groupUnitCode})
+                        </label>
+                        <NumInput
+                          aria-label={`Colour ${gIdx + 1} unit price`}
+                          value={group.price}
+                          placeholder="245"
+                          onValue={(v) => setGroup(group.id, { price: v })}
+                          className="!min-h-8 h-8 text-xs font-medium"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-0.5 block text-[11px] font-medium text-slate-600">GSM</label>
+                        <Input
+                          aria-label={`Colour ${gIdx + 1} GSM`}
+                          value={group.gsm}
+                          placeholder="220"
+                          onChange={(e) => setGroup(group.id, { gsm: e.target.value })}
+                          className="!min-h-8 h-8 text-xs font-medium"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-0.5 block text-[11px] font-medium text-slate-600">Width</label>
+                        <Input
+                          aria-label={`Colour ${gIdx + 1} Width`}
+                          value={group.width}
+                          placeholder="58"
+                          onChange={(e) => setGroup(group.id, { width: e.target.value })}
+                          className="!min-h-8 h-8 text-xs font-medium"
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <label className="mb-0.5 block text-[11px] font-medium text-slate-600">Bale / Parcel No.</label>
+                        <Input
+                          aria-label={`Colour ${gIdx + 1} Bale No`}
+                          value={group.rolls[0]?.parcelNo ?? ''}
+                          placeholder="e.g. 1"
+                          onChange={(e) => setGroupParcel(group.id, e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key !== 'Enter') return
+                            e.preventDefault()
+                            const firstRoll = group.rolls[0]
+                            if (firstRoll) qtyRefs.current[firstRoll.id]?.focus()
+                          }}
+                          className="!min-h-8 h-8 text-xs font-medium"
+                        />
+                      </div>
+                    </div>
 
-              <div>
-                <span className="mb-1 block text-xs font-medium text-slate-500 md:hidden">Lump / Roll</span>
-                <div className="inline-flex w-full rounded-lg border border-slate-300 bg-slate-50 p-0.5" role="radiogroup" aria-label={`Piece ${i + 1} type`}>
-                  {(['Lump', 'Roll'] as const).map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      role="radio"
-                      aria-checked={r.type === t}
-                      onClick={() => setRow(r.id, { type: t })}
-                      className={cx(
-                        'min-h-10 flex-1 rounded-md px-2 text-xs font-semibold transition',
-                        r.type === t ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-700 hover:bg-white',
-                      )}
-                    >
-                      {t}
-                    </button>
-                  ))}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <div
+                          role="radiogroup"
+                          aria-label={`Colour ${gIdx + 1} type`}
+                          className="inline-flex rounded border border-slate-300 bg-white p-0.5"
+                        >
+                          {(['Lump', 'Roll'] as const).map((tp) => (
+                            <button
+                              key={tp}
+                              type="button"
+                              role="radio"
+                              aria-checked={groupType === tp}
+                              disabled={hasUsedRoll && groupType !== tp}
+                              onClick={() => setGroupType(group.id, tp)}
+                              className={cx(
+                                'h-5 rounded px-1.5 text-[10px] font-bold transition disabled:opacity-40',
+                                groupType === tp ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100',
+                              )}
+                            >
+                              {tp}
+                            </button>
+                          ))}
+                        </div>
+                        <div
+                          role="radiogroup"
+                          aria-label={`Colour ${gIdx + 1} unit`}
+                          className="inline-flex rounded border border-slate-300 bg-white p-0.5"
+                        >
+                          {(
+                            [
+                              { value: 'kg', label: 'KG' },
+                              { value: 'm', label: 'MTR' },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              role="radio"
+                              aria-checked={groupUnit === opt.value}
+                              disabled={hasUsedRoll && groupUnit !== opt.value}
+                              onClick={() => setGroupUnit(group.id, opt.value)}
+                              className={cx(
+                                'h-5 rounded px-1.5 text-[10px] font-bold transition disabled:opacity-40',
+                                groupUnit === opt.value ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100',
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPasteGroupId(isPasteOpen ? null : group.id)
+                            setPasteText('')
+                            setPasteUnit(groupUnit)
+                          }}
+                          className="font-semibold text-indigo-600 hover:underline"
+                        >
+                          {isPasteOpen ? 'Close' : 'Paste'}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete colour ${group.colour || gIdx + 1}`}
+                          disabled={colourGroups.length <= 1 || hasUsedRoll}
+                          onClick={() => removeColourGroup(group.id)}
+                          title={hasUsedRoll ? 'Used in production' : colourGroups.length <= 1 ? 'At least one colour required' : 'Delete colour'}
+                          className="font-semibold text-red-600 hover:underline disabled:cursor-not-allowed disabled:text-slate-300 disabled:no-underline"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {isPasteOpen && (
+                  <div className="flex items-center gap-1.5 border-b border-indigo-200 bg-indigo-50/60 px-2.5 py-2">
+                    <Input
+                      value={pasteText}
+                      placeholder="26, 25.2, 26.2, 25.5"
+                      onChange={(e) => setPasteText(e.target.value)}
+                      className="!min-h-7 h-7 flex-1 text-xs"
+                    />
+                    <Button className="!min-h-7 h-7 px-2.5 text-xs" onClick={() => applyPasteRolls(group.id)}>
+                      Add
+                    </Button>
+                  </div>
+                )}
+
+                {/* Plain single-colour data entry table */}
+                <table className="w-full border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                      <th className="w-16 border-r border-slate-200 px-2 py-1.5 text-center">Sl No</th>
+                      <th className="px-2.5 py-1.5 text-left">
+                        {groupUnit === 'kg' ? 'Weight (KG)' : 'Length (MTR)'}
+                      </th>
+                      <th className="w-8 px-1 py-1.5" />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {group.rolls.map((r, rIdx) => {
+                      const rowUsed = (r.usedQty ?? 0) > 0.004
+                      const qtyVal = toNum(r.qty)
+                      const isTrailingBlank = rIdx === group.rolls.length - 1 && !r.qty.trim() && !r.existingId
+                      const invalidEmpty = errors.pieces && !isTrailingBlank && !(qtyVal > 0)
+                      return (
+                        <tr key={r.id} className={invalidEmpty ? 'bg-red-50/40' : 'hover:bg-slate-50/50'}>
+                          <td className="border-r border-slate-200 px-2 py-0.5 text-center text-xs font-semibold text-slate-500 whitespace-nowrap tabular-nums">
+                            {r.type} {rIdx + 1}
+                          </td>
+                          <td className="p-0">
+                            <NumInput
+                              aria-label={`${group.colour || `Colour ${gIdx + 1}`} Roll ${rIdx + 1}`}
+                              ref={(el) => {
+                                qtyRefs.current[r.id] = el
+                              }}
+                              value={r.qty}
+                              enterKeyHint="next"
+                              placeholder="0"
+                              onValue={(v) => setRoll(group.id, r.id, { qty: v })}
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowDown') {
+                                  const nextRoll = group.rolls[rIdx + 1]
+                                  if (nextRoll) {
+                                    e.preventDefault()
+                                    qtyRefs.current[nextRoll.id]?.focus()
+                                  }
+                                  return
+                                }
+                                if (e.key === 'ArrowUp') {
+                                  const prevRoll = group.rolls[rIdx - 1]
+                                  if (prevRoll) {
+                                    e.preventDefault()
+                                    qtyRefs.current[prevRoll.id]?.focus()
+                                  }
+                                  return
+                                }
+                                if (e.key !== 'Enter') return
+                                e.preventDefault()
+                                const nextRoll = group.rolls[rIdx + 1]
+                                if (nextRoll) {
+                                  const nextEl = qtyRefs.current[nextRoll.id]
+                                  if (nextEl) nextEl.focus()
+                                  else focusNext.current = nextRoll.id
+                                } else if (e.currentTarget.value.trim() !== '') {
+                                  addRoll(group.id, r)
+                                }
+                              }}
+                              className="!min-h-8 h-8 w-full !rounded-none !border-0 bg-transparent px-2.5 text-sm font-semibold tabular-nums focus:bg-indigo-50/40 focus:!ring-0"
+                            />
+                          </td>
+                          <td className="px-1 text-center">
+                            <button
+                              type="button"
+                              aria-label={`Delete Roll ${rIdx + 1} of ${group.colour || `Colour ${gIdx + 1}`}`}
+                              disabled={group.rolls.length <= 1 || rowUsed}
+                              onClick={() => removeRoll(group.id, r.id)}
+                              className="grid size-6 place-items-center rounded text-sm text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-30"
+                            >
+                              ×
+                            </button>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+
+                {/* Table footer */}
+                <div className="mt-auto flex items-center justify-between rounded-b-xl border-t border-slate-200 bg-slate-50 px-2.5 py-2 text-xs">
+                  <span className="text-[11px] text-slate-500">
+                    {group.rolls.filter((r) => toNum(r.qty) > 0).length} filled · Enter to next row
+                  </span>
+                  <div className="flex items-center gap-1.5 font-bold tabular-nums">
+                    {(groupKg > 0 || groupM === 0) && (
+                      <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">{fmtClean(groupKg)} KG</span>
+                    )}
+                    {groupM > 0 && <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-indigo-700">{fmtClean(groupM)} MTR</span>}
+                  </div>
                 </div>
               </div>
-
-              <div>
-                <span className="mb-1 block text-xs font-medium text-slate-500 md:hidden">{unitLabel}</span>
-                <NumInput
-                  aria-label={`Piece ${i + 1} ${unitLabel}`}
-                  ref={(el) => {
-                    qtyRefs.current[r.id] = el
-                  }}
-                  value={r.qty}
-                  enterKeyHint="next"
-                  placeholder="0"
-                  onValue={(v) => setRow(r.id, { qty: v })}
-                  onKeyDown={(e) => {
-                    if (e.key !== 'Enter') return
-                    e.preventDefault()
-                    const next = rows[i + 1]
-                    if (next) qtyRefs.current[next.id]?.focus()
-                    else addRow(r)
-                  }}
-                  className="px-2"
-                />
-              </div>
-
-              <div>
-                <span className="mb-1 block text-xs font-medium text-slate-500 md:hidden">Parcel No</span>
-                <Input
-                  aria-label={`Piece ${i + 1} parcel`}
-                  value={r.parcelNo}
-                  placeholder="P1"
-                  onChange={(e) => setRow(r.id, { parcelNo: e.target.value })}
-                />
-              </div>
-
-              <div>
-                <span className="mb-1 block text-xs font-medium text-slate-500 md:hidden">
-                  Recorded eqv ({f.billUnit === 'kg' ? 'm' : 'kg'})
-                </span>
-                <NumInput
-                  aria-label={`Piece ${i + 1} recorded conversion`}
-                  value={r.altQty}
-                  placeholder="opt."
-                  onValue={(v) => setRow(r.id, { altQty: v })}
-                  className="px-2"
-                />
-              </div>
-
-              <div className="col-span-2 md:col-span-1">
-                <span className="mb-1 block text-xs font-medium text-slate-500 md:hidden">Remarks</span>
-                <Input
-                  aria-label={`Piece ${i + 1} remarks`}
-                  value={r.remarks}
-                  placeholder="e.g. colour Navy"
-                  onChange={(e) => setRow(r.id, { remarks: e.target.value })}
-                />
-              </div>
-
-              <button
-                type="button"
-                aria-label={`Remove piece ${i + 1}`}
-                onClick={() => removeRow(r.id)}
-                disabled={rows.length === 1}
-                className="hidden size-11 place-items-center rounded-lg text-xl text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30 md:grid"
-              >
-                ×
-              </button>
-            </div>
-          ))}
+            )
+          })}
         </div>
 
-        {errors.pieces && <p className="mt-2 text-sm text-red-600">{errors.pieces}</p>}
-        <Button variant="secondary" full className="mt-3 border-dashed" onClick={() => addRow()}>
-          + Add piece
-        </Button>
+        {errors.pieces && <p className="mt-3 text-sm font-medium text-red-600">{errors.pieces}</p>}
 
-        {/* Summary strip */}
-        <div className="mt-4 space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
-          {perFabricSummary.length > 0 && (
-            <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700">
-              {perFabricSummary.map((s) => (
-                <span key={s.id}>
-                  <b>{s.name}:</b> {s.lumps} lump{s.lumps === 1 ? '' : 's'} · {s.rolls} roll{s.rolls === 1 ? '' : 's'} · <b>{qty(s.qty, f.billUnit)}</b>
-                </span>
-              ))}
+        {/* Bottom Overall Totals Summary (KG and MTR completely separate) */}
+        <div className="mt-5 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-lg bg-white p-3 ring-1 ring-slate-200/70">
+              <div className="text-xs font-medium text-slate-500">Total Colours</div>
+              <div className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">{colourGroups.length}</div>
             </div>
-          )}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2">
-            <span className="text-slate-700">
-              Grand total <b>{qty(totalQty, f.billUnit)}</b> vs Bill <b>{qty(toNum(f.billQty), f.billUnit)}</b>
-            </span>
-            <CheckLine total={totalQty} bill={toNum(f.billQty)} measure={f.billUnit} />
+            <div className="rounded-lg bg-white p-3 ring-1 ring-slate-200/70">
+              <div className="text-xs font-medium text-slate-500">Total Rolls</div>
+              <div className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">{validRolls.length}</div>
+            </div>
+            <div className="rounded-lg bg-white p-3 ring-1 ring-emerald-200/80">
+              <div className="text-xs font-medium text-emerald-700">Overall KG Total</div>
+              <div className="mt-0.5 text-lg font-bold text-emerald-700 tabular-nums">{fmtClean(overallKg)} KG</div>
+            </div>
+            <div className="rounded-lg bg-white p-3 ring-1 ring-indigo-200/80">
+              <div className="text-xs font-medium text-indigo-700">Overall Meters Total</div>
+              <div className="mt-0.5 text-lg font-bold text-indigo-700 tabular-nums">{fmtClean(overallM)} MTR</div>
+            </div>
           </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2.5">
+            <span className="text-slate-700">
+              Bill comparison ({u.toUpperCase()}): <b>{fmtClean(billCompareTotal)} {u.toUpperCase()}</b> vs Bill{' '}
+              <b>{fmtClean(toNum(f.billQty))} {u.toUpperCase()}</b>
+            </span>
+            <CheckLine total={billCompareTotal} bill={toNum(f.billQty)} measure={f.billUnit} />
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
             <span>
-              Value <b className="text-slate-900">{money(totalValue)}</b>
+              Estimated Value <b className="text-slate-900">{money(totalValue)}</b>
               {billAmt > 0 && (
                 <>
                   {' '}

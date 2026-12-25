@@ -87,21 +87,22 @@ export function Field({
   children,
   className,
 }: {
-  label: string
+  label: ReactNode
   required?: boolean
   error?: string
   children: ReactNode
   className?: string
 }) {
+  const Wrap = typeof label === 'string' ? 'label' : 'div'
   return (
-    <label className={cx('block', className)}>
+    <Wrap className={cx('block', className)}>
       <span className="mb-1 block text-sm font-medium text-slate-700">
         {label}
         {required && <span className="text-red-600"> *</span>}
       </span>
       {children}
       {error && <span className="mt-1 block text-sm text-red-600">{error}</span>}
-    </label>
+    </Wrap>
   )
 }
 
@@ -569,6 +570,10 @@ const ICONS = {
   styles: 'M9 3 4 6v4l3-1v12h10V9l3 1V6l-5-3a3 3 0 0 1-6 0z',
   workers: 'M16 20v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 20v-1a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8',
   finished: 'M20 7 12 3 4 7v10l8 4 8-4zM4 7l8 4 8-4M12 11v10M8 5l8 4',
+  masters: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 10h16M10 10v10',
+  truck: 'M3 7h11v10H3zM14 10h4l3 3v4h-7zM7.5 19a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM17.5 19a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z',
+  layers: 'M12 3 3 8l9 5 9-5zM3 13l9 5 9-5M3 18l9 5 9-5',
+  party: 'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
 }
 

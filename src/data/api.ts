@@ -1,9 +1,11 @@
 // All changes to the data go through these functions. Each one takes a working
 // copy of the database and changes it. To move to a real backend, replace these
 // with API calls that do the same thing on the server.
-import { CHARGE_KEYS, emptyCharges, UNIT_IDS, unitInfo } from './constants'
+import { CHARGE_KEYS, chargeKeyUnit, chargeLabel, emptyCharges, UNIT_IDS, unitChargeKey, unitInfo } from './constants'
 import {
   canReturnBalance,
+  cuttingEntriesOf,
+  cuttingEntryRawMaterial,
   gridTotal,
   inwardFabricOfPiece,
   inwardUnit,
@@ -11,30 +13,45 @@ import {
   jobWorkPending,
   nextIssueNo,
   pieceAvailable,
+  pieceUnit,
   pieceUsed,
   piecesOf,
+  round3,
   productionTakes,
   rawMaterial,
   sendOptions,
   stepOf,
   styleCode,
+  takesPiecesOf,
   totals,
   usesOfStyle,
 } from './derived'
-import { finYear, nowStamp, num, round2, todayISO } from './format'
+import { finYear, nowStamp, num, round2, todayISO, toNum } from './format'
 import type {
   BomRow,
+  BomTemplate,
+  ChargeBasis,
+  ChargeKey,
   Charges,
+  CustomField,
+  CustomerMaster,
+  CuttingEntry,
   DB,
   DoneBy,
+  FabricMaster,
   Inward,
   InwardFabric,
+  JobUnitMaster,
   ManufacturingMethod,
+  MastersData,
   Measure,
   PackedCell,
+  Piece,
   PieceType,
   ProcessChargeConfig,
+  ProductMasterConfig,
   Production,
+  ProductionTake,
   ProductionType,
   RawMaterialItem,
   SizeGroup,
@@ -42,9 +59,13 @@ import type {
   Step,
   StyleDetails,
   StyleMaster,
+  SupplierMaster,
+  TransportMaster,
   UnitId,
+  VendorRate,
   WorkForm,
 } from './types'
+import { ensureMasters } from './mastersSeed'
 
 export const uid = () => Math.random().toString(36).slice(2, 10)
 
@@ -75,7 +96,7 @@ export interface InwardInput {
   billUnit: Measure
   billQty: number
   fabrics: InwardFabric[]
-  pieces: { id?: string; fabricId: string; type: PieceType; qty: number; parcelNo?: string; altQty?: number; altMeasure?: Measure; remarks?: string }[]
+  pieces: { id?: string; code?: string; fabricId: string; type: PieceType; qty: number; unit?: Measure; colour?: string; parcelNo?: string; altQty?: number; altMeasure?: Measure; remarks?: string }[]
 }
 
 export function addInward(db: DB, input: InwardInput): Inward {
@@ -96,18 +117,22 @@ export function addInward(db: DB, input: InwardInput): Inward {
   if (fabrics.length === 0) throw new Error('Add at least one fabric')
   if (input.pieces.length === 0) throw new Error('Add at least one piece')
 
+  const inwNo = input.no.trim()
   const pieces = input.pieces.map((p, i) => {
     const fab = fabrics.find((f) => f.id === p.fabricId)
     if (!fab) throw new Error(`Piece ${i + 1} needs a Particular (fabric)`)
     if (!(p.qty > 0)) throw new Error(`Piece ${i + 1} needs a quantity`)
     return {
       id: uid(),
+      code: p.code?.trim() || `${inwNo}-${p.type === 'Roll' ? 'R' : 'L'}${i + 1}`,
       sno: i + 1,
       fabricId: fab.id,
       type: p.type,
-      qty: round2(p.qty),
+      qty: round3(p.qty),
+      ...(p.unit ? { unit: p.unit } : {}),
       usedQty: 0,
       rate: fab.price,
+      ...(p.colour?.trim() ? { colour: p.colour.trim() } : {}),
       ...(p.parcelNo?.trim() ? { parcelNo: p.parcelNo.trim() } : {}),
       ...(p.altQty && p.altQty > 0 ? { altQty: round2(p.altQty), altMeasure: p.altMeasure ?? (input.billUnit === 'kg' ? 'm' : 'kg') } : {}),
       ...(p.remarks?.trim() ? { remarks: p.remarks.trim() } : {}),
@@ -177,6 +202,7 @@ export function updateInward(db: DB, id: string, input: InwardInput): Inward {
     }
   }
 
+  const inwNo = input.no.trim()
   const pieces = input.pieces.map((p, i) => {
     const fab = fabrics.find((f) => f.id === p.fabricId)
     if (!fab) throw new Error(`Piece ${i + 1} needs a Particular (fabric)`)
@@ -188,13 +214,16 @@ export function updateInward(db: DB, id: string, input: InwardInput): Inward {
     }
     return {
       id: prev?.id ?? p.id ?? uid(),
+      code: p.code?.trim() || prev?.code || `${inwNo}-${p.type === 'Roll' ? 'R' : 'L'}${i + 1}`,
       sno: i + 1,
       fabricId: fab.id,
       type: p.type,
-      qty: round2(p.qty),
+      qty: round3(p.qty),
+      ...(p.unit ? { unit: p.unit } : {}),
       usedQty: prev?.usedQty ?? 0,
       ...(prev?.usedIn ? { usedIn: prev.usedIn } : {}),
       rate: fab.price,
+      ...(p.colour?.trim() ? { colour: p.colour.trim() } : {}),
       ...(p.parcelNo?.trim() ? { parcelNo: p.parcelNo.trim() } : {}),
       ...(p.altQty && p.altQty > 0 ? { altQty: round2(p.altQty), altMeasure: p.altMeasure ?? (input.billUnit === 'kg' ? 'm' : 'kg') } : {}),
       ...(p.remarks?.trim() ? { remarks: p.remarks.trim() } : {}),
@@ -237,88 +266,379 @@ export function deleteInward(db: DB, id: string) {
   db.inwards = db.inwards.filter((i) => i.id !== id)
 }
 
+export interface CuttingEntryInput {
+  id?: string
+  name?: string
+  measure: Measure
+  productionType?: ProductionType
+  manufacturingMethod?: ManufacturingMethod
+  colour?: string
+  takes: { inwardId: string; pieceId: string; qty: number }[]
+  style: StyleDetails
+  bom: (Omit<BomRow, 'id'> & { id?: string })[]
+  charges?: Charges
+  processCharges?: ProcessChargeConfig[]
+}
+
 export interface ProductionInput {
   no?: string
   productionType?: ProductionType
   manufacturingMethod?: ManufacturingMethod
   colour?: string
   sizeGroups?: SizeGroup[]
-  measure: Measure
-  takes: { inwardId: string; pieceId: string; qty: number }[]
-  style: StyleDetails
-  bom: Omit<BomRow, 'id'>[]
+  measure?: Measure
+  takes?: { inwardId: string; pieceId: string; qty: number }[]
+  style?: StyleDetails
+  bom?: Omit<BomRow, 'id'>[]
   charges?: Charges
   processCharges?: ProcessChargeConfig[]
   units: UnitId[]
+  cuttingEntries?: CuttingEntryInput[]
 }
 
-export function createProduction(db: DB, input: ProductionInput): Production {
-  if (input.takes.length === 0) throw new Error('Select at least one piece')
-  if (!input.style.styleName.trim()) throw new Error('Enter the style name')
+interface ResolvedTake {
+  inward: Inward
+  piece: Piece
+  takeQty: number
+  fab: InwardFabric
+}
 
-  const resolved = input.takes.map((t) => {
+function allocateEntryTakes(
+  db: DB,
+  takes: { inwardId: string; pieceId: string; qty: number }[],
+  measure: Measure,
+  stagingUsed: Map<string, number>,
+  releasedByPiece?: Map<string, number>,
+): ResolvedTake[] {
+  if (takes.length === 0) throw new Error('Select at least one piece')
+  const resolved = takes.map((t) => {
     const inward = db.inwards.find((i) => i.id === t.inwardId)
     const piece = inward?.pieces.find((p) => p.id === t.pieceId)
     if (!inward || !piece) throw new Error('A selected piece was not found')
-    if (inwardUnit(inward) !== input.measure) throw new Error('Use Kgs pieces only or Meters pieces only')
-    const avail = pieceAvailable(piece)
+    if (pieceUnit(inward, piece) !== measure) {
+      throw new Error('Use Kgs pieces only or Meters pieces only')
+    }
+    const released = releasedByPiece?.get(piece.id) ?? 0
+    const extraStaged = stagingUsed.get(piece.id) ?? 0
+    const avail = round2(Math.max(0, pieceAvailable(piece) + released - extraStaged))
     const q = round2(t.qty)
     if (!(q > 0)) throw new Error('Taken quantity must be more than 0')
     if (q > avail + 0.004) throw new Error(`Only ${num(avail)} left on piece #${piece.sno}`)
+    const takeQty = Math.min(q, avail)
+    stagingUsed.set(piece.id, round2(extraStaged + takeQty))
     const fab = inwardFabricOfPiece(inward, piece)
-    return { inward, piece, takeQty: Math.min(q, avail), fab }
+    return { inward, piece, takeQty, fab }
   })
-
   if (new Set(resolved.map((x) => x.fab.name.trim().toLowerCase())).size > 1) {
     throw new Error('Use one fabric only')
   }
+  return resolved
+}
 
-  const n = String(db.nextProduction).padStart(4, '0')
-  const customNo = input.no?.trim()
-  const units = UNIT_IDS.filter((u) => u === 'dispatch' || input.units.includes(u))
+function buildCuttingEntry(
+  input: CuttingEntryInput,
+  resolved: ResolvedTake[],
+  index: number,
+): CuttingEntry {
+  if (!input.style.styleName.trim() && !input.style.styleId.trim()) {
+    throw new Error(`Enter the style name for ${input.name?.trim() || `Cut #${index + 1}`}`)
+  }
   const processCharges = normalizeProcessCharges(input.processCharges, input.charges, input.measure)
-  const p: Production = {
-    id: uid(),
-    no: customNo || `P-${n}`,
-    miId: `MI${db.nextIssue}`,
+  return {
+    id: input.id || uid(),
+    name: input.name?.trim() || `Cut #${index + 1}`,
     createdAt: nowStamp(),
+    measure: input.measure,
     productionType: input.productionType ?? (input.measure === 'm' ? 'woven' : 'knitted'),
     manufacturingMethod: input.manufacturingMethod ?? 'inHouse',
-    ...(input.colour?.trim() ? { colour: input.colour.trim() } : {}),
-    ...(input.sizeGroups?.length ? { sizeGroups: normalizeSizeGroups(input.sizeGroups) } : {}),
-    measure: input.measure,
     takes: resolved.map((x) => ({
       inwardId: x.inward.id,
       pieceId: x.piece.id,
       qty: round2(x.takeQty),
       rate: x.fab.price || x.piece.rate,
     })),
-    pieceRefs: resolved.map((x) => ({ inwardId: x.inward.id, pieceId: x.piece.id })),
-    style: input.style,
+    style: {
+      ...input.style,
+      ...(input.colour?.trim() && !input.style.colour?.trim() ? { colour: input.colour.trim() } : {}),
+      ...(input.style.hiddenFields?.length ? { hiddenFields: input.style.hiddenFields } : {}),
+      ...(normalizeCustomFields(input.style.customFields) ? { customFields: normalizeCustomFields(input.style.customFields) } : {}),
+    },
     bom: normalizeBom(input.bom),
-    steps: units.map(newStep),
-    current: null,
     charges: syncFlatCharges(input.charges, processCharges),
-    ...(processCharges ? { processCharges } : {}),
+    ...(processCharges !== undefined ? { processCharges } : {}),
+    cuttingStatus: 'pending',
     balanceReturns: [],
   }
+}
 
+function applyPieceDeductions(resolved: ResolvedTake[], productionId: string) {
   for (const x of resolved) {
     const nextUsed = round2((x.piece.usedQty ?? 0) + x.takeQty)
     x.piece.usedQty = nextUsed >= x.piece.qty - 0.004 ? x.piece.qty : nextUsed
-    if (x.piece.usedQty >= x.piece.qty) x.piece.usedIn = p.id
+    if (x.piece.usedQty >= x.piece.qty) x.piece.usedIn = productionId
+  }
+}
+
+function releasePieceTakes(db: DB, takes: ProductionTake[], productionId: string) {
+  for (const t of takes) {
+    const inward = t.inwardId
+      ? db.inwards.find((i) => i.id === t.inwardId)
+      : db.inwards.find((i) => i.pieces.some((x) => x.id === t.pieceId))
+    const piece = inward?.pieces.find((x) => x.id === t.pieceId)
+    if (!piece) continue
+    const nextUsed = round2(Math.max(0, (piece.usedQty ?? 0) - t.qty))
+    piece.usedQty = nextUsed <= 0.004 ? 0 : nextUsed
+    if (piece.usedIn === productionId && piece.usedQty < piece.qty - 0.004) {
+      delete piece.usedIn
+    }
+  }
+}
+
+function syncProductionFromCuttingEntries(p: Production) {
+  const entries = p.cuttingEntries
+  if (!entries || entries.length === 0) return
+  const allTakes = entries.flatMap((e) => e.takes)
+  p.takes = allTakes
+  p.pieceRefs = allTakes.map((t) => ({ inwardId: t.inwardId ?? '', pieceId: t.pieceId }))
+  const first = entries[0]
+  p.measure = first.measure
+  p.productionType = first.productionType
+  p.manufacturingMethod = first.manufacturingMethod
+  p.style = first.style
+  p.bom = first.bom
+  p.charges = first.charges
+  if (first.processCharges !== undefined) p.processCharges = first.processCharges
+}
+
+export function createProduction(db: DB, input: ProductionInput): Production {
+  const entryInputs: CuttingEntryInput[] =
+    input.cuttingEntries && input.cuttingEntries.length > 0
+      ? input.cuttingEntries
+      : [
+          {
+            name: 'Cut #1',
+            measure: input.measure ?? 'kg',
+            productionType: input.productionType,
+            manufacturingMethod: input.manufacturingMethod,
+            colour: input.colour,
+            takes: input.takes ?? [],
+            style: input.style ?? {
+              styleName: '',
+              styleId: '',
+              product: '',
+              gender: '',
+              model: '',
+              boxMode: '',
+              status: '',
+              sleeves: '',
+              fabric: '',
+            },
+            bom: input.bom ?? [],
+            charges: input.charges,
+            processCharges: input.processCharges,
+          },
+        ]
+
+  if (entryInputs.length === 0) throw new Error('Add at least one cutting entry')
+  const stagingUsed = new Map<string, number>()
+  const resolvedPerEntry = entryInputs.map((e) => allocateEntryTakes(db, e.takes, e.measure, stagingUsed))
+  const entries = entryInputs.map((e, idx) => buildCuttingEntry(e, resolvedPerEntry[idx], idx))
+
+  const n = String(db.nextProduction).padStart(4, '0')
+  const customNo = input.no?.trim()
+  const units = UNIT_IDS.filter((u) => u === 'dispatch' || input.units.includes(u))
+  const first = entries[0]
+  const allTakes = entries.flatMap((e) => e.takes)
+  const p: Production = {
+    id: uid(),
+    no: customNo || `P-${n}`,
+    miId: `MI${db.nextIssue}`,
+    createdAt: nowStamp(),
+    productionType: first.productionType ?? (first.measure === 'm' ? 'woven' : 'knitted'),
+    manufacturingMethod: first.manufacturingMethod ?? 'inHouse',
+    ...(input.colour?.trim() ? { colour: input.colour.trim() } : {}),
+    ...(input.sizeGroups?.length ? { sizeGroups: normalizeSizeGroups(input.sizeGroups) } : {}),
+    measure: first.measure,
+    takes: allTakes,
+    pieceRefs: allTakes.map((t) => ({ inwardId: t.inwardId ?? '', pieceId: t.pieceId })),
+    style: first.style,
+    bom: first.bom,
+    steps: units.map(newStep),
+    current: null,
+    charges: first.charges,
+    ...(first.processCharges !== undefined ? { processCharges: first.processCharges } : {}),
+    balanceReturns: [],
+    cuttingEntries: entries,
   }
 
+  for (const res of resolvedPerEntry) {
+    applyPieceDeductions(res, p.id)
+  }
+  for (const e of entries) {
+    rememberVendorRatesFromProcessCharges(db, e.processCharges)
+  }
   db.productions.unshift(p)
   db.nextProduction++
   db.nextIssue++
   return p
 }
 
+export function addCuttingEntry(db: DB, productionId: string, input: CuttingEntryInput): CuttingEntry {
+  const p = getProduction(db, productionId)
+  if (p.closedAt) throw new Error(`${p.no} is closed`)
+  if (!p.cuttingEntries || p.cuttingEntries.length === 0) {
+    p.cuttingEntries = cuttingEntriesOf(p).map((e) => ({ ...e, id: e.id.startsWith('legacy_') ? uid() : e.id }))
+  }
+  const stagingUsed = new Map<string, number>()
+  const resolved = allocateEntryTakes(db, input.takes, input.measure, stagingUsed)
+  const entry = buildCuttingEntry(input, resolved, p.cuttingEntries.length)
+  applyPieceDeductions(resolved, p.id)
+  p.cuttingEntries.push(entry)
+  syncProductionFromCuttingEntries(p)
+  rememberVendorRatesFromProcessCharges(db, entry.processCharges)
+  return entry
+}
+
+export function updateCuttingEntry(db: DB, productionId: string, entryId: string, input: CuttingEntryInput): CuttingEntry {
+  const p = getProduction(db, productionId)
+  if (p.closedAt) throw new Error(`${p.no} is closed`)
+  if (!p.cuttingEntries || p.cuttingEntries.length === 0) {
+    p.cuttingEntries = cuttingEntriesOf(p)
+  }
+  const idx = p.cuttingEntries.findIndex((e) => e.id === entryId)
+  if (idx < 0) throw new Error('Cutting entry not found')
+  const existing = p.cuttingEntries[idx]
+  if ((existing.balanceReturns?.length ?? 0) > 0) {
+    throw new Error('Cannot change fabric allocation after balance has been returned')
+  }
+  const releasedByPiece = new Map<string, number>()
+  for (const t of existing.takes) {
+    releasedByPiece.set(t.pieceId, round2((releasedByPiece.get(t.pieceId) ?? 0) + t.qty))
+  }
+  const stagingUsed = new Map<string, number>()
+  const resolved = allocateEntryTakes(db, input.takes, input.measure, stagingUsed, releasedByPiece)
+  const updated = buildCuttingEntry({ ...input, id: existing.id, name: input.name?.trim() || existing.name }, resolved, idx)
+  updated.createdAt = existing.createdAt
+  updated.cuttingForm = existing.cuttingForm
+  updated.cuttingStatus = existing.cuttingStatus
+  updated.cuttingSubmittedAt = existing.cuttingSubmittedAt
+  updated.cuttingConfirmedAt = existing.cuttingConfirmedAt
+  updated.balanceReturns = existing.balanceReturns
+
+  releasePieceTakes(db, existing.takes, p.id)
+  applyPieceDeductions(resolved, p.id)
+  p.cuttingEntries[idx] = updated
+  syncProductionFromCuttingEntries(p)
+  rememberVendorRatesFromProcessCharges(db, updated.processCharges)
+  return updated
+}
+
+export function deleteCuttingEntry(db: DB, productionId: string, entryId: string) {
+  const p = getProduction(db, productionId)
+  if (p.closedAt) throw new Error(`${p.no} is closed`)
+  if (!p.cuttingEntries || p.cuttingEntries.length <= 1) {
+    throw new Error('A production must keep at least one cutting entry')
+  }
+  const idx = p.cuttingEntries.findIndex((e) => e.id === entryId)
+  if (idx < 0) throw new Error('Cutting entry not found')
+  const existing = p.cuttingEntries[idx]
+  if (existing.cuttingStatus === 'confirmed') {
+    throw new Error('Cannot delete a confirmed cutting entry')
+  }
+  if ((existing.balanceReturns?.length ?? 0) > 0) {
+    throw new Error('Cannot delete a cutting entry with returned balance')
+  }
+  releasePieceTakes(db, existing.takes, p.id)
+  p.cuttingEntries.splice(idx, 1)
+  syncProductionFromCuttingEntries(p)
+}
+
+export function saveCuttingEntryBomAndCharges(
+  db: DB,
+  productionId: string,
+  entryId: string,
+  bom: Omit<BomRow, 'id'>[] | BomRow[],
+  charges: Charges,
+  processCharges?: ProcessChargeConfig[],
+) {
+  const p = getProduction(db, productionId)
+  if (bom.some((b) => !b.item.trim() && (b.qtyPerPiece > 0 || b.rate > 0))) {
+    throw new Error('Every BOM row needs an item name')
+  }
+  for (const k of CHARGE_KEYS) if (!(charges[k] >= 0)) throw new Error('Charges must be 0 or more')
+  if (!p.cuttingEntries || p.cuttingEntries.length === 0) {
+    p.cuttingEntries = cuttingEntriesOf(p)
+  }
+  const entry = p.cuttingEntries.find((e) => e.id === entryId)
+  if (!entry) throw new Error('Cutting entry not found')
+  const normProc = normalizeProcessCharges(processCharges, charges, entry.measure)
+  entry.bom = normalizeBom(bom)
+  entry.charges = syncFlatCharges(charges, normProc)
+  if (normProc !== undefined) {
+    entry.processCharges = normProc
+    rememberVendorRatesFromProcessCharges(db, normProc)
+  }
+  if (p.cuttingEntries[0]?.id === entry.id) {
+    saveBomAndCharges(db, productionId, bom, charges, processCharges)
+  }
+  return entry
+}
+
+export function saveCuttingEntryForm(
+  db: DB,
+  productionId: string,
+  entryId: string,
+  form: WorkForm,
+  status: 'pending' | 'submitted' | 'confirmed' = 'confirmed',
+) {
+  const p = getProduction(db, productionId)
+  if (p.closedAt) throw new Error(`${p.no} is closed`)
+  if (!p.cuttingEntries || p.cuttingEntries.length === 0) {
+    p.cuttingEntries = cuttingEntriesOf(p)
+  }
+  const entry = p.cuttingEntries.find((e) => e.id === entryId)
+  if (!entry) throw new Error('Cutting entry not found')
+  const normalized: WorkForm = { ...form }
+  if (form.scrapWastage != null && form.scrapWastage !== '') {
+    normalized.wastage = form.scrapWastage
+  }
+  entry.cuttingForm = normalized
+  entry.cuttingStatus = status
+  const ts = nowStamp()
+  if (status === 'submitted') entry.cuttingSubmittedAt = ts
+  if (status === 'confirmed') {
+    entry.cuttingSubmittedAt = entry.cuttingSubmittedAt ?? ts
+    entry.cuttingConfirmedAt = ts
+  }
+  // Keep Cutting step summary in sync if there is a cutting step on the job card
+  const cutStep = stepOf(p, 'cutting')
+  if (cutStep && (p.cuttingEntries.length === 1 || cutStep.status === 'submitted' || cutStep.status === 'confirmed')) {
+    const totalProdQty = p.cuttingEntries.reduce((s, e) => s + toNum(e.cuttingForm?.prodQty ?? ''), 0)
+    const sameMeasure = p.cuttingEntries.filter((e) => e.measure === p.measure)
+    const totalConsumed = round2(sameMeasure.reduce((s, e) => s + toNum(e.cuttingForm?.consumed ?? ''), 0))
+    const totalWastage = round2(
+      sameMeasure.reduce((s, e) => s + toNum(e.cuttingForm?.scrapWastage || e.cuttingForm?.wastage || ''), 0),
+    )
+    const totalLeftover = round2(sameMeasure.reduce((s, e) => s + toNum(e.cuttingForm?.reusableLeftover ?? ''), 0))
+    cutStep.form = {
+      ...(cutStep.form ?? normalized),
+      prodQty: totalProdQty > 0 ? String(totalProdQty) : normalized.prodQty,
+      consumed: totalConsumed > 0 ? String(totalConsumed) : normalized.consumed,
+      wastage: String(totalWastage),
+      scrapWastage: String(totalWastage),
+      reusableLeftover: String(totalLeftover),
+    }
+  }
+  return entry
+}
+
 export interface SendInput {
   issuedQty?: number
   doneBy: DoneBy
   jobWorker?: string
+  rate?: number
+  rateBasis?: ChargeBasis
+  saveRate?: boolean
 }
 
 export function sendToUnit(db: DB, productionId: string, unit: UnitId, send?: SendInput): Production {
@@ -331,6 +651,14 @@ export function sendToUnit(db: DB, productionId: string, unit: UnitId, send?: Se
       throw new Error('Enter the issued qty (whole pieces)')
     }
     if (send.doneBy === 'jobWorker' && !send.jobWorker?.trim()) throw new Error("Enter the job worker's name")
+    if (send.rate != null) {
+      if (!Number.isFinite(send.rate) || send.rate < 0) throw new Error('Rate must be 0 or more')
+      const basis = send.rateBasis ?? 'per_piece'
+      if (send.rate > 0) {
+        if (basis === 'per_kg' && p.measure !== 'kg') throw new Error('Cannot use Per KG charge on a Meter production')
+        if (basis === 'per_m' && p.measure !== 'm') throw new Error('Cannot use Per Meter charge on a KG production')
+      }
+    }
   }
   if (p.current) throw new Error(`${p.no} is still at ${unitInfo(p.current).name}`)
   const opt = sendOptions(p).find((o) => o.unit === unit)
@@ -344,6 +672,35 @@ export function sendToUnit(db: DB, productionId: string, unit: UnitId, send?: Se
     step.issuedQty = send.issuedQty && send.issuedQty > 0 ? send.issuedQty : undefined
     step.doneBy = send.doneBy
     step.jobWorker = send.doneBy === 'jobWorker' ? send.jobWorker!.trim() : undefined
+    if (send.doneBy === 'jobWorker' && send.rate != null) {
+      const ck = unitChargeKey(unit)
+      const basis = send.rateBasis ?? (ck ? p.processCharges?.find((c) => c.key === ck)?.basis : undefined) ?? 'per_piece'
+      step.rate = round2(send.rate)
+      step.rateBasis = basis
+      if (ck && p.processCharges) {
+        const idx = p.processCharges.findIndex((c) => c.key === ck)
+        const patch: ProcessChargeConfig = {
+          key: ck,
+          enabled: true,
+          rate: step.rate,
+          basis,
+          doneBy: 'jobWorker',
+          vendor: step.jobWorker,
+        }
+        if (idx >= 0) p.processCharges[idx] = { ...p.processCharges[idx], ...patch }
+        else p.processCharges.push(patch)
+        p.charges = syncFlatCharges(p.charges, p.processCharges)
+      } else if (ck && basis === 'per_piece') {
+        p.charges = { ...(p.charges ?? emptyCharges()), [ck]: step.rate }
+      }
+      if (ck && send.saveRate !== false && step.jobWorker && step.rate > 0) {
+        const label = p.processCharges?.find((c) => c.key === ck)?.label
+        saveVendorRate(db, { vendor: step.jobWorker, chargeKey: ck, ...(label ? { label } : {}), rate: step.rate, basis })
+      }
+    } else if (send.doneBy === 'own') {
+      step.rate = undefined
+      step.rateBasis = undefined
+    }
   }
   step.receipts = step.receipts ?? []
   step.status = 'sent'
@@ -373,8 +730,15 @@ export function checkPackedGrid(grid: PackedCell[], prodQty: string) {
   if (round2(total) !== round2(want)) throw new Error(`Colour & size total ${num(total)} ≠ Production QTY ${num(want)}`)
 }
 
-export function submitWork(db: DB, productionId: string, unit: UnitId, form: WorkForm, packedGrid?: PackedCell[]) {
-  const { step } = unitStep(db, productionId, unit)
+export function submitWork(
+  db: DB,
+  productionId: string,
+  unit: UnitId,
+  form: WorkForm,
+  packedGrid?: PackedCell[],
+  cuttingFormsByEntry?: Record<string, WorkForm>,
+) {
+  const { p, step } = unitStep(db, productionId, unit)
   if (step.status !== 'received') throw new Error('Receive the production first')
   if (!form.prodQty.trim()) throw new Error('Production QTY is required')
   const goodQty = Number(form.prodQty) || 0
@@ -401,6 +765,36 @@ export function submitWork(db: DB, productionId: string, unit: UnitId, form: Wor
   step.status = 'submitted'
   step.submittedAt = nowStamp()
   step.note = undefined
+  if (unit === 'cutting' && p.cuttingEntries?.length) {
+    const ts = step.submittedAt
+    if (cuttingFormsByEntry) {
+      for (const entry of p.cuttingEntries) {
+        const ef = cuttingFormsByEntry[entry.id]
+        if (!ef) continue
+        const normEf: WorkForm = { ...ef }
+        if (ef.scrapWastage != null && ef.scrapWastage !== '') normEf.wastage = ef.scrapWastage
+        entry.cuttingForm = normEf
+        entry.cuttingStatus = 'submitted'
+        entry.cuttingSubmittedAt = ts
+      }
+    } else if (p.cuttingEntries.length === 1) {
+      p.cuttingEntries[0].cuttingForm = normalizedForm
+      p.cuttingEntries[0].cuttingStatus = 'submitted'
+      p.cuttingEntries[0].cuttingSubmittedAt = ts
+    }
+  }
+}
+
+/** Reopen a unit's own submitted work for editing before owner confirmation. */
+export function reopenSubmittedWork(db: DB, productionId: string, unit: UnitId) {
+  const { p, step } = unitStep(db, productionId, unit)
+  if (step.status !== 'submitted') throw new Error('Only submitted work can be edited')
+  step.status = 'received'
+  if (unit === 'cutting' && p.cuttingEntries?.length) {
+    for (const entry of p.cuttingEntries) {
+      if (entry.cuttingStatus === 'submitted') entry.cuttingStatus = 'pending'
+    }
+  }
 }
 
 /** Owner confirms the current unit's submission. Confirming Dispatching closes the production. */
@@ -415,6 +809,14 @@ export function confirmStep(db: DB, productionId: string, pendingReason?: string
   step.status = 'confirmed'
   step.confirmedAt = nowStamp()
   p.current = null
+  if (step.unit === 'cutting' && p.cuttingEntries?.length) {
+    for (const entry of p.cuttingEntries) {
+      if (entry.cuttingForm || p.cuttingEntries.length === 1) {
+        entry.cuttingStatus = 'confirmed'
+        entry.cuttingConfirmedAt = step.confirmedAt
+      }
+    }
+  }
   if (step.unit === 'dispatch') p.closedAt = step.confirmedAt
   return p
 }
@@ -470,46 +872,109 @@ export function recordReceipt(db: DB, productionId: string, unit: UnitId, r: Rec
 
 /* ---------- Fabric balance back to stock ---------- */
 
-/** Puts left-over fabric back in stock as a new piece, at the production's average rate */
-export function returnBalance(db: DB, productionId: string, qty: number, type: PieceType) {
+export interface ReturnBalanceItem {
+  qty: number
+  type?: PieceType
+  batchId?: string
+  label?: string
+}
+
+/** Puts left-over fabric back in stock as one or more traceable pieces, at the cutting entry's (or production's) average rate and exact unit/fabric */
+export function returnBalance(
+  db: DB,
+  productionId: string,
+  qtyOrItems: number | ReturnBalanceItem[],
+  type: PieceType = 'Lump',
+  options?: { cuttingEntryId?: string },
+) {
   const p = db.productions.find((x) => x.id === productionId)
   if (!p) throw new Error('Production not found')
-  if (!canReturnBalance(db, p)) throw new Error('Nothing to return yet')
-  const bal = rawMaterial(db, p).balance
-  const q = round2(qty)
+  const entries = p.cuttingEntries?.length ? p.cuttingEntries : undefined
+  const targetEntry = options?.cuttingEntryId && entries
+    ? entries.find((e) => e.id === options.cuttingEntryId)
+    : entries?.length === 1
+      ? entries[0]
+      : entries?.find((e) => canReturnBalance(db, p, e.id))
+
+  if (options?.cuttingEntryId && entries && !targetEntry) {
+    throw new Error('Cutting entry not found')
+  }
+  if (!canReturnBalance(db, p, targetEntry?.id)) throw new Error('Nothing to return yet')
+
+  const targetMeasure: Measure = targetEntry?.measure ?? p.measure
+  const bal = targetEntry ? cuttingEntryRawMaterial(db, p, targetEntry).balance : rawMaterial(db, p).balance
+  const rawItems: ReturnBalanceItem[] = Array.isArray(qtyOrItems)
+    ? qtyOrItems.map((it) => ({ ...it, qty: round3(it.qty) })).filter((it) => it.qty > 0)
+    : [{ qty: round3(qtyOrItems), type }]
+  const q = round3(rawItems.reduce((s, it) => s + it.qty, 0))
   if (!(q > 0)) throw new Error('Enter the qty to return')
-  if (q > bal) throw new Error(`Only ${num(bal)} left to return`)
-  const used = piecesOf(db, p)
+  if (q > round3(bal + 0.0001)) throw new Error(`Only ${num(bal)} left to return`)
+  const used = targetEntry ? takesPiecesOf(db, targetEntry.takes) : piecesOf(db, p)
   if (!used.length) throw new Error('This production has no fabric')
   const rate = round2(totals(used.map((r) => ({ qty: r.takenQty, rate: r.rate }))).avg)
   const firstInward = used[0].inward
-  const firstFab = inwardFabricOfPiece(firstInward, used[0].piece)
-  const pieceId = uid()
+  const firstPiece = used[0].piece
+  const firstFab = inwardFabricOfPiece(firstInward, firstPiece)
+  const uniqueColours = [...new Set(used.map((r) => r.piece.colour?.trim() || inwardFabricOfPiece(r.inward, r.piece).colour?.trim() || '').filter(Boolean))]
+  const colour = uniqueColours.length === 1 ? uniqueColours[0] : targetEntry?.style.colour?.trim() || firstFab.colour?.trim() || undefined
+  const uniqueParcels = [...new Set(used.map((r) => r.piece.parcelNo?.trim() || '').filter(Boolean))]
+  const parcelNo = uniqueParcels.length === 1 ? uniqueParcels[0] : undefined
   const fabId = uid()
   const date = todayISO()
   const n = (p.balanceReturns?.length ?? 0) + 1
+  const retNo = targetEntry && entries && entries.length > 1 ? `RET/${p.no}/${targetEntry.name.replace(/\s+/g, '')}/${n}` : `RET/${p.no}/${n}`
+  const pieces: Piece[] = rawItems.map((it, idx) => {
+    const pieceType = it.type ?? type
+    return {
+      id: uid(),
+      code: `${retNo}-${pieceType === 'Roll' ? 'R' : 'L'}${idx + 1}`,
+      sno: idx + 1,
+      fabricId: fabId,
+      type: pieceType,
+      qty: it.qty,
+      unit: targetMeasure,
+      usedQty: 0,
+      rate,
+      ...(colour ? { colour } : {}),
+      ...(parcelNo ? { parcelNo } : {}),
+      ...(it.label ? { remarks: it.label } : {}),
+      source: { kind: 'balanceReturn', productionId: p.id, ...(targetEntry ? { cuttingEntryId: targetEntry.id } : {}) },
+    }
+  })
   const inward: Inward = {
     id: uid(),
-    no: `RET/${p.no}/${n}`,
+    no: retNo,
     grd: date,
     date,
-    supplier: `Balance from ${p.no}`,
+    supplier: targetEntry && entries && entries.length > 1 ? `Balance from ${p.no} (${targetEntry.name})` : `Balance from ${p.no}`,
     billNo: '',
     billDate: date,
-    billUnit: p.measure,
+    billUnit: targetMeasure,
     billQty: q,
     billAmount: round2(q * rate),
-    fabrics: [{ id: fabId, name: firstFab.name.trim(), price: rate }],
-    pieces: [{ id: pieceId, sno: 1, fabricId: fabId, type, qty: q, usedQty: 0, rate, source: { kind: 'balanceReturn', productionId: p.id } }],
+    fabrics: [{ id: fabId, name: firstFab.name.trim(), price: rate, ...(colour ? { colour } : {}) }],
+    pieces,
     createdAt: nowStamp(),
     kind: 'balanceReturn',
     productionId: p.id,
+    ...(targetEntry ? { cuttingEntryId: targetEntry.id } : {}),
     fabric: firstFab.name.trim(),
-    measure: p.measure,
+    measure: targetMeasure,
     rate,
   }
   db.inwards.unshift(inward)
-  p.balanceReturns = [...(p.balanceReturns ?? []), { date, qty: q, pieceId }]
+  const newReturns = pieces.map((pc, idx) => ({
+    date,
+    qty: pc.qty,
+    pieceId: pc.id,
+    ...(targetEntry ? { cuttingEntryId: targetEntry.id } : {}),
+    ...(rawItems[idx]?.batchId ? { batchId: rawItems[idx].batchId } : {}),
+    ...(rawItems[idx]?.label ? { label: rawItems[idx].label } : {}),
+  }))
+  if (targetEntry) {
+    targetEntry.balanceReturns = [...(targetEntry.balanceReturns ?? []), ...newReturns]
+  }
+  p.balanceReturns = [...(p.balanceReturns ?? []), ...newReturns]
   return q
 }
 
@@ -537,37 +1002,53 @@ export function normalizeSizeGroups(groups?: SizeGroup[]): SizeGroup[] {
     }))
 }
 
+export function normalizeCustomFields(fields?: CustomField[]): CustomField[] | undefined {
+  const clean = (fields ?? [])
+    .filter((f) => f.label.trim())
+    .map((f) => ({
+      id: f.id || uid(),
+      label: f.label.trim(),
+      value: (f.value ?? '').trim(),
+    }))
+  return clean.length ? clean : undefined
+}
+
 export function normalizeProcessCharges(
   list?: ProcessChargeConfig[],
-  fallbackCharges?: Partial<Charges>,
+  _fallbackCharges?: Partial<Charges>,
   measure?: Measure,
 ): ProcessChargeConfig[] | undefined {
-  if (!list?.length) return undefined
-  return CHARGE_KEYS.map((key) => {
-    const found = list.find((x) => x.key === key)
-    const basis = found?.basis ?? 'per_piece'
-    const rate = found ? (Number.isFinite(found.rate) && found.rate >= 0 ? round2(found.rate) : 0) : round2(fallbackCharges?.[key] ?? 0)
-    if (found?.enabled !== false && rate > 0 && measure) {
-      if (basis === 'per_kg' && measure !== 'kg') throw new Error(`Cannot use Per KG charge on a Meter production (${key})`)
-      if (basis === 'per_m' && measure !== 'm') throw new Error(`Cannot use Per Meter charge on a KG production (${key})`)
+  if (list === undefined) return undefined
+  return list
+    .filter((found) => !(!CHARGE_KEYS.includes(found.key as ChargeKey) && !found.label?.trim() && !(Number(found.rate) > 0)))
+    .map((found) => {
+    const basis = found.basis ?? 'per_piece'
+    const rate = Number.isFinite(found.rate) && found.rate >= 0 ? round2(found.rate) : 0
+    if (found.enabled !== false && rate > 0 && measure) {
+      if (basis === 'per_kg' && measure !== 'kg') throw new Error(`Cannot use Per KG charge on a Meter production (${chargeLabel(found.key, found.label)})`)
+      if (basis === 'per_m' && measure !== 'm') throw new Error(`Cannot use Per Meter charge on a KG production (${chargeLabel(found.key, found.label)})`)
     }
+    const label = found.label?.trim()
     return {
-      key,
-      enabled: found ? found.enabled : true,
+      key: found.key || `custom_${uid()}`,
+      ...(label ? { label } : {}),
+      enabled: found.enabled !== false,
       rate,
       basis,
-      doneBy: found?.doneBy ?? 'own',
-      ...(found?.vendor?.trim() ? { vendor: found.vendor.trim() } : {}),
-      ...(found?.effectiveDate?.trim() ? { effectiveDate: found.effectiveDate.trim() } : {}),
+      doneBy: found.doneBy ?? 'own',
+      ...(found.vendor?.trim() ? { vendor: found.vendor.trim() } : {}),
+      ...(found.effectiveDate?.trim() ? { effectiveDate: found.effectiveDate.trim() } : {}),
     }
   })
 }
 
 function syncFlatCharges(charges?: Partial<Charges>, processCharges?: ProcessChargeConfig[]): Charges {
-  if (!processCharges?.length) return normalizeCharges(charges)
+  if (processCharges === undefined) return normalizeCharges(charges)
   const out = emptyCharges()
   for (const pc of processCharges) {
-    out[pc.key] = pc.enabled && pc.basis === 'per_piece' ? pc.rate : round2(charges?.[pc.key] ?? 0)
+    if (CHARGE_KEYS.includes(pc.key as ChargeKey)) {
+      out[pc.key as ChargeKey] = pc.enabled && pc.basis === 'per_piece' ? pc.rate : round2(charges?.[pc.key as ChargeKey] ?? 0)
+    }
   }
   return out
 }
@@ -591,6 +1072,7 @@ export function saveCharges(db: DB, productionId: string, charges: Charges) {
   const p = getProduction(db, productionId)
   for (const k of CHARGE_KEYS) if (!(charges[k] >= 0)) throw new Error('Charges must be 0 or more')
   p.charges = normalizeCharges(charges)
+  if (p.cuttingEntries?.length === 1) p.cuttingEntries[0].charges = p.charges
   return p
 }
 
@@ -609,7 +1091,24 @@ export function saveBomAndCharges(
   const normProc = normalizeProcessCharges(processCharges, charges, p.measure)
   p.bom = normalizeBom(bom)
   p.charges = syncFlatCharges(charges, normProc)
-  if (normProc) p.processCharges = normProc
+  if (p.cuttingEntries?.length === 1) {
+    p.cuttingEntries[0].bom = p.bom
+    p.cuttingEntries[0].charges = p.charges
+    if (normProc !== undefined) p.cuttingEntries[0].processCharges = normProc
+  }
+  if (normProc !== undefined) {
+    p.processCharges = normProc
+    for (const cfg of normProc) {
+      const unitId = chargeKeyUnit(cfg.key)
+      if (!unitId) continue
+      const st = stepOf(p, unitId)
+      if (st && st.status !== 'not_started' && st.doneBy === 'jobWorker' && cfg.doneBy === 'jobWorker' && st.jobWorker?.trim().toLowerCase() === cfg.vendor?.trim().toLowerCase()) {
+        st.rate = cfg.rate
+        st.rateBasis = cfg.basis
+      }
+    }
+    rememberVendorRatesFromProcessCharges(db, normProc)
+  }
   return p
 }
 
@@ -617,6 +1116,8 @@ export type StyleInput = Omit<StyleMaster, 'id' | 'createdAt'>
 
 const cleanStyle = (x: StyleInput): StyleInput => {
   const processCharges = normalizeProcessCharges(x.processCharges, x.charges)
+  const hiddenFields = x.hiddenFields?.length ? x.hiddenFields : undefined
+  const customFields = normalizeCustomFields(x.customFields)
   return {
     styleName: x.styleName.trim(),
     styleNo: x.styleNo.trim(),
@@ -630,6 +1131,8 @@ const cleanStyle = (x: StyleInput): StyleInput => {
     pattern: x.pattern.trim(),
     status: x.status.trim(),
     boxMode: (x.boxMode ?? '').replace(/[^0-9]/g, ''),
+    ...(hiddenFields ? { hiddenFields } : {}),
+    ...(customFields ? { customFields } : {}),
     fabricPerPiece: x.fabricPerPiece && x.fabricPerPiece > 0 ? x.fabricPerPiece : undefined,
     fabricPerPieceUnit: x.fabricPerPiece && x.fabricPerPiece > 0 ? (x.fabricPerPieceUnit ?? 'kg') : undefined,
     ...(x.defaultMethod ? { defaultMethod: x.defaultMethod } : {}),
@@ -639,7 +1142,7 @@ const cleanStyle = (x: StyleInput): StyleInput => {
     ...(x.applicableUnits?.length ? { applicableUnits: x.applicableUnits } : {}),
     bom: normalizeBom(x.bom),
     charges: syncFlatCharges(x.charges, processCharges),
-    ...(processCharges ? { processCharges } : {}),
+    ...(processCharges !== undefined ? { processCharges } : {}),
   }
 }
 
@@ -647,6 +1150,7 @@ const cleanStyle = (x: StyleInput): StyleInput => {
 export function saveStyle(db: DB, input: StyleInput, id?: string): StyleMaster {
   const x = cleanStyle(input)
   if (!x.styleNo && !x.styleName) throw new Error('Enter the Style No')
+  rememberVendorRatesFromProcessCharges(db, x.processCharges)
   if (id) {
     const st = db.styles.find((s) => s.id === id)
     if (!st) throw new Error('Style not found')
@@ -663,6 +1167,85 @@ export function deleteStyle(db: DB, id: string) {
   if (!st) throw new Error('Style not found')
   if (usesOfStyle(db, st).length) throw new Error('This style is used in productions. Set its status to Close instead.')
   db.styles = db.styles.filter((s) => s.id !== id)
+}
+
+export function saveVendorRate(db: DB, input: Omit<VendorRate, 'id'>, id?: string): VendorRate {
+  const vendor = input.vendor.trim()
+  const chargeKey = input.chargeKey.trim()
+  if (!vendor) throw new Error('Enter vendor / job worker name')
+  if (!chargeKey) throw new Error('Choose a process charge')
+  if (!Number.isFinite(input.rate) || input.rate < 0) throw new Error('Rate must be 0 or more')
+  const list = (db.vendorRates ??= [])
+  const style = input.style?.trim() || undefined
+  const product = input.product?.trim() || undefined
+  const label = input.label?.trim() || undefined
+  const clean: Omit<VendorRate, 'id'> = {
+    vendor,
+    chargeKey,
+    ...(label ? { label } : {}),
+    rate: round2(input.rate),
+    basis: input.basis ?? 'per_piece',
+    ...(style ? { style } : {}),
+    ...(product ? { product } : {}),
+    updatedAt: nowStamp(),
+  }
+  if (id) {
+    const existing = list.find((r) => r.id === id)
+    if (!existing) throw new Error('Vendor rate not found')
+    existing.vendor = clean.vendor
+    existing.chargeKey = clean.chargeKey
+    existing.label = clean.label
+    existing.rate = clean.rate
+    existing.basis = clean.basis
+    existing.style = clean.style
+    existing.product = clean.product
+    existing.updatedAt = clean.updatedAt
+    return existing
+  }
+  const match = list.find(
+    (r) =>
+      r.vendor.trim().toLowerCase() === vendor.toLowerCase() &&
+      r.chargeKey.trim().toLowerCase() === chargeKey.toLowerCase() &&
+      (r.style?.trim().toLowerCase() ?? '') === (style?.toLowerCase() ?? '') &&
+      (r.product?.trim().toLowerCase() ?? '') === (product?.toLowerCase() ?? ''),
+  )
+  if (match) {
+    Object.assign(match, clean)
+    return match
+  }
+  const created: VendorRate = { id: uid(), ...clean }
+  list.push(created)
+  return created
+}
+
+export function deleteVendorRate(db: DB, id: string) {
+  db.vendorRates = (db.vendorRates ?? []).filter((r) => r.id !== id)
+}
+
+export function saveColourImage(db: DB, colour: string, imageDataUrl: string) {
+  const key = colour.trim().toLowerCase()
+  if (!key) return
+  const map = (db.colourImages ??= {})
+  if (imageDataUrl.trim()) {
+    map[key] = imageDataUrl.trim()
+  } else {
+    delete map[key]
+  }
+}
+
+function rememberVendorRatesFromProcessCharges(db: DB, list?: ProcessChargeConfig[]) {
+  if (!list?.length) return
+  for (const pc of list) {
+    if (pc.doneBy === 'jobWorker' && pc.vendor?.trim() && pc.rate > 0) {
+      saveVendorRate(db, {
+        vendor: pc.vendor.trim(),
+        chargeKey: pc.key,
+        ...(pc.label?.trim() ? { label: pc.label.trim() } : {}),
+        rate: pc.rate,
+        basis: pc.basis,
+      })
+    }
+  }
 }
 
 export function saveMaterial(db: DB, input: Omit<RawMaterialItem, 'id'>, id?: string): RawMaterialItem {
@@ -721,4 +1304,230 @@ export function importStyles(db: DB, rows: SheetStyleInput[]): { added: number; 
     }
   }
   return { added, updated }
+}
+
+/* ==================== Masters CRUD ==================== */
+
+function getMasters(db: DB): MastersData {
+  db.masters = ensureMasters(db.masters)
+  return db.masters
+}
+
+export function saveProductConfig(db: DB, config: ProductMasterConfig): ProductMasterConfig {
+  const m = getMasters(db)
+  m.productConfig = {
+    styleFields: config.styleFields.map((s) => s.trim()).filter(Boolean),
+    categories: config.categories
+      .map((c) => ({
+        id: c.id || uid(),
+        name: c.name.trim(),
+        types: c.types.map((t) => t.trim()).filter(Boolean),
+      }))
+      .filter((c) => c.name),
+    sizes: config.sizes.map((s) => s.trim()).filter(Boolean),
+  }
+  return m.productConfig
+}
+
+export function saveSupplier(db: DB, input: Omit<SupplierMaster, 'id'>, id?: string): SupplierMaster {
+  const name = input.name.trim()
+  if (!name) throw new Error('Enter supplier name')
+  const m = getMasters(db)
+  const clean: Omit<SupplierMaster, 'id'> = {
+    name,
+    mobile: input.mobile.trim(),
+    category: input.category.trim(),
+    address: input.address.trim(),
+    city: input.city.trim(),
+    pinNo: input.pinNo.trim(),
+    state: input.state.trim(),
+    gstNo: input.gstNo.trim().toUpperCase(),
+    transportName: input.transportName.trim(),
+    crossingTransport: input.crossingTransport.trim(),
+  }
+  if (id) {
+    const existing = m.suppliers.find((s) => s.id === id)
+    if (!existing) throw new Error('Supplier not found')
+    Object.assign(existing, clean)
+    return existing
+  }
+  const row: SupplierMaster = { id: uid(), ...clean }
+  m.suppliers.push(row)
+  return row
+}
+
+export function deleteSupplier(db: DB, id: string) {
+  const m = getMasters(db)
+  m.suppliers = m.suppliers.filter((s) => s.id !== id)
+}
+
+export function saveCustomer(db: DB, input: Omit<CustomerMaster, 'id'>, id?: string): CustomerMaster {
+  const name = input.name.trim()
+  if (!name) throw new Error('Enter customer name')
+  const m = getMasters(db)
+  const clean: Omit<CustomerMaster, 'id'> = {
+    name,
+    mobile: input.mobile.trim(),
+    address: input.address.trim(),
+    city: input.city.trim(),
+    gstNo: input.gstNo.trim().toUpperCase(),
+    state: input.state.trim(),
+    transport: input.transport.trim(),
+    crossingTransport: input.crossingTransport.trim(),
+  }
+  if (id) {
+    const existing = m.customers.find((c) => c.id === id)
+    if (!existing) throw new Error('Customer not found')
+    Object.assign(existing, clean)
+    return existing
+  }
+  const row: CustomerMaster = { id: uid(), ...clean }
+  m.customers.push(row)
+  return row
+}
+
+export function deleteCustomer(db: DB, id: string) {
+  const m = getMasters(db)
+  m.customers = m.customers.filter((c) => c.id !== id)
+}
+
+export function saveJobUnit(db: DB, input: Omit<JobUnitMaster, 'id'>, id?: string): JobUnitMaster {
+  const unitName = input.unitName.trim()
+  if (!unitName) throw new Error('Enter job work unit name')
+  const m = getMasters(db)
+  const clean: Omit<JobUnitMaster, 'id'> = {
+    code: input.code.trim(),
+    unitName,
+    workerName: input.workerName.trim(),
+    mobile: input.mobile.trim(),
+    address: input.address.trim(),
+    city: input.city.trim(),
+    gstNo: input.gstNo.trim().toUpperCase(),
+    workTypes: input.workTypes.map((w) => w.trim()).filter(Boolean),
+  }
+  if (id) {
+    const existing = m.jobUnits.find((j) => j.id === id)
+    if (!existing) throw new Error('Job unit not found')
+    Object.assign(existing, clean)
+    return existing
+  }
+  const row: JobUnitMaster = { id: uid(), ...clean }
+  m.jobUnits.push(row)
+  return row
+}
+
+export function deleteJobUnit(db: DB, id: string) {
+  const m = getMasters(db)
+  m.jobUnits = m.jobUnits.filter((j) => j.id !== id)
+}
+
+export function saveTransport(db: DB, input: Omit<TransportMaster, 'id'>, id?: string): TransportMaster {
+  const name = input.name.trim()
+  if (!name) throw new Error('Enter transport name')
+  const m = getMasters(db)
+  const clean: Omit<TransportMaster, 'id'> = {
+    name,
+    code: input.code.trim(),
+    address: input.address.trim(),
+    city: input.city.trim(),
+    gstNo: input.gstNo.trim().toUpperCase(),
+    transportType: input.transportType.trim(),
+    contactPerson: input.contactPerson.trim(),
+    mobile: input.mobile.trim(),
+    bookingLocation: input.bookingLocation.trim(),
+    deliveryLocation: input.deliveryLocation.trim(),
+    crossingDelivery: input.crossingDelivery.trim(),
+    chargePerKg: input.chargePerKg.trim(),
+    fixedParcelRate: input.fixedParcelRate.trim(),
+  }
+  if (id) {
+    const existing = m.transports.find((t) => t.id === id)
+    if (!existing) throw new Error('Transport not found')
+    Object.assign(existing, clean)
+    return existing
+  }
+  const row: TransportMaster = { id: uid(), ...clean }
+  m.transports.push(row)
+  return row
+}
+
+export function deleteTransport(db: DB, id: string) {
+  const m = getMasters(db)
+  m.transports = m.transports.filter((t) => t.id !== id)
+}
+
+export function saveFabricMaster(db: DB, input: Omit<FabricMaster, 'id'>, id?: string): FabricMaster {
+  const name = input.name.trim()
+  if (!name) throw new Error('Enter fabric name')
+  const m = getMasters(db)
+  const clean: Omit<FabricMaster, 'id'> = {
+    name,
+    fabricType: input.fabricType.trim(),
+    category: input.category.trim(),
+    description: input.description.trim(),
+    supplierName: input.supplierName.trim(),
+    purchaseUnit: input.purchaseUnit.trim() || 'kgs',
+    purchaseRate: round2(input.purchaseRate || 0),
+    gsm: input.gsm.trim(),
+    width: input.width.trim(),
+    composition: input.composition.trim(),
+    fabricMode: input.fabricMode.trim(),
+    ...(input.image ? { image: input.image } : {}),
+  }
+  if (id) {
+    const existing = m.fabrics.find((f) => f.id === id)
+    if (!existing) throw new Error('Fabric not found')
+    Object.assign(existing, clean)
+    if (!input.image) delete existing.image
+    return existing
+  }
+  const row: FabricMaster = { id: uid(), ...clean }
+  m.fabrics.push(row)
+  return row
+}
+
+export function deleteFabricMaster(db: DB, id: string) {
+  const m = getMasters(db)
+  m.fabrics = m.fabrics.filter((f) => f.id !== id)
+}
+
+export function saveBomTemplate(db: DB, input: Omit<BomTemplate, 'id'>, id?: string): BomTemplate {
+  const name = input.name.trim() || [input.productCategory, input.productType].filter(Boolean).join(' — ') || 'Untitled BOM'
+  const m = getMasters(db)
+  const clean: Omit<BomTemplate, 'id'> = {
+    name,
+    styleName: input.styleName.trim(),
+    styleNo: input.styleNo.trim(),
+    brand: input.brand.trim(),
+    productCategory: input.productCategory.trim(),
+    productType: input.productType.trim(),
+    fabricType: input.fabricType.trim(),
+    fabricRate: round2(input.fabricRate || 0),
+    materials: input.materials
+      .map((r) => ({ id: r.id || uid(), name: r.name.trim(), qty: round2(r.qty || 0), unit: r.unit.trim() || 'pcs', rate: round2(r.rate || 0) }))
+      .filter((r) => r.name),
+    jobWorkCharges: input.jobWorkCharges
+      .map((r) => ({ id: r.id || uid(), name: r.name.trim(), qty: round2(r.qty || 0), rate: round2(r.rate || 0) }))
+      .filter((r) => r.name),
+    additionalCharges: input.additionalCharges
+      .map((r) => ({ id: r.id || uid(), name: r.name.trim(), qty: round2(r.qty || 0), rate: round2(r.rate || 0) }))
+      .filter((r) => r.name),
+    sizePrices: input.sizePrices
+      .map((s) => ({ id: s.id || uid(), sizeLabel: s.sizeLabel.trim(), fabAvg: round3(s.fabAvg || 0) }))
+      .filter((s) => s.sizeLabel),
+  }
+  if (id) {
+    const existing = m.boms.find((b) => b.id === id)
+    if (!existing) throw new Error('BOM not found')
+    Object.assign(existing, clean)
+    return existing
+  }
+  const row: BomTemplate = { id: uid(), ...clean }
+  m.boms.push(row)
+  return row
+}
+
+export function deleteBomTemplate(db: DB, id: string) {
+  const m = getMasters(db)
+  m.boms = m.boms.filter((b) => b.id !== id)
 }

@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { BackLink } from '../../components/shared'
 import { Badge, Button, cx, DataList, EmptyState, Icon, Input, Modal, PageTitle, TextArea, useRun } from '../../components/ui'
 import type { SheetStyleInput } from '../../data/api'
-import { bomPerPiece, chargesPerPiece, currentCode, isStopped, normCode, styleCategory, styleCategoryGroups, withUsed, type Tone } from '../../data/derived'
+import { bomPerPiece, currentCode, isStopped, normCode, processChargesSummary, styleCategory, styleCategoryGroups, withUsed, type Tone } from '../../data/derived'
 import { money } from '../../data/format'
 import { useData } from '../../data/store'
 
@@ -178,7 +178,7 @@ export default function Styles() {
                 label: 'Charges ₹/pc',
                 className: 'text-right',
                 cell: (s) => {
-                  const c = chargesPerPiece(s.charges)
+                  const c = processChargesSummary({ charges: s.charges, processCharges: s.processCharges, measure: s.fabricPerPieceUnit ?? 'kg' }, 0, 0).perPiece
                   return c > 0 ? <span className="font-semibold whitespace-nowrap text-slate-900">{money(c)}</span> : <span className="text-slate-300">—</span>
                 },
               },
@@ -186,7 +186,7 @@ export default function Styles() {
             ]}
             card={(s) => {
               const b = bomPerPiece(s.bom)
-              const c = chargesPerPiece(s.charges)
+              const c = processChargesSummary({ charges: s.charges, processCharges: s.processCharges, measure: s.fabricPerPieceUnit ?? 'kg' }, 0, 0).perPiece
               return (
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -219,6 +219,7 @@ export default function Styles() {
   /* ---------------- Screen 1: Categories list ---------------- */
   return (
     <>
+      <BackLink to="/masters" label="Masters" />
       <PageTitle
         title="Product Master"
         sub="Categorized by product · tap a category to see its styles, BOM & charges"
@@ -232,9 +233,6 @@ export default function Styles() {
             <Button variant="secondary" onClick={() => setPasting(true)}>
               Paste from sheet
             </Button>
-            <Link to="/product-master/style/new">
-              <Button>+ Add style</Button>
-            </Link>
           </div>
         }
       />
@@ -248,9 +246,6 @@ export default function Styles() {
         <Button variant="secondary" className="flex-1" onClick={() => setPasting(true)}>
           Paste from sheet
         </Button>
-        <Link to="/product-master/style/new" className="flex-1">
-          <Button full>+ Add style</Button>
-        </Link>
       </div>
 
       <div className="mb-4">

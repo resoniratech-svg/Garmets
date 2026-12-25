@@ -13,11 +13,24 @@ import {
 import { BackLink, StatusBadge } from '../../components/shared'
 import { ActionBar, Button, Card, Combo, EmptyState, Field, Input, PageTitle, useRun } from '../../components/ui'
 import { uid } from '../../data/api'
-import { emptyCharges, emptyProcessCharges, PRODUCTS, SLEEVES, STYLE_STATUSES } from '../../data/constants'
-import { bomPerPiece, CATEGORY_DEFAULT_PRODUCT, chargesPerPiece, currentCode, styleCategory, usesOfStyle, withUsed, type ProductCategory } from '../../data/derived'
+import { emptyCharges, emptyProcessCharges, EXTRA_STYLE_FIELD_SUGGESTIONS, PRODUCTS, SLEEVES, STYLE_STATUSES } from '../../data/constants'
+import { bomPerPiece, CATEGORY_DEFAULT_PRODUCT, currentCode, processChargesSummary, styleCategory, usesOfStyle, withUsed, type ProductCategory } from '../../data/derived'
 import { fmtDate, money, round2, toNum } from '../../data/format'
 import { useData } from '../../data/store'
-import type { ProcessChargeConfig } from '../../data/types'
+import type { CustomField, ProcessChargeConfig } from '../../data/types'
+
+type StyleCoreKey = 'styleName' | 'styleNo' | 'product' | 'sleeves' | 'fabric' | 'pattern' | 'status' | 'boxMode'
+
+const STYLE_FIELD_META: { key: StyleCoreKey; label: string; placeholder: string; required?: boolean; combo?: boolean; numeric?: boolean }[] = [
+  { key: 'styleName', label: 'Style Name', placeholder: 'e.g. TRN 1000' },
+  { key: 'styleNo', label: 'Style No', placeholder: 'e.g. TRN 1000', required: true },
+  { key: 'product', label: 'Product', placeholder: 'e.g. Round Neck Tshirt', combo: true },
+  { key: 'sleeves', label: 'Sleeves', placeholder: 'e.g. Half', combo: true },
+  { key: 'fabric', label: 'Fabric', placeholder: 'e.g. Dot Net', combo: true },
+  { key: 'pattern', label: 'Pattern / Style', placeholder: 'e.g. Solid plain logo', combo: true },
+  { key: 'status', label: 'Status', placeholder: 'e.g. Regular', combo: true },
+  { key: 'boxMode', label: 'Box Mode (pieces per box)', placeholder: 'e.g. 20', combo: true, numeric: true },
+]
 
 export default function StyleDetail() {
   const { id } = useParams()
@@ -45,6 +58,10 @@ export default function StyleDetail() {
     status: existing?.status ?? 'Regular',
     boxMode: existing?.boxMode ?? '',
   }))
+  const [hiddenFields, setHiddenFields] = useState<string[]>(() => existing?.hiddenFields ?? [])
+  const [customFields, setCustomFields] = useState<CustomField[]>(() =>
+    (existing?.customFields ?? []).map((cf) => ({ ...cf })),
+  )
   const [bom, setBom] = useState<BomDraft[]>(() => toBomDraft(existing?.bom ?? []))
   const [charges, setCharges] = useState<ChargesDraft>(() => toChargesDraft(existing?.charges ?? emptyCharges()))
   const [processCharges, setProcessCharges] = useState<ProcessChargeConfig[]>(() =>
@@ -66,6 +83,27 @@ export default function StyleDetail() {
     if (k === 'styleNo' || k === 'styleName') setError('')
   }
 
+  const hideField = (k: StyleCoreKey) => {
+    setHiddenFields((prev) => (prev.includes(k) ? prev : [...prev, k]))
+    set(k, '')
+  }
+
+  const restoreField = (k: StyleCoreKey) => {
+    setHiddenFields((prev) => prev.filter((x) => x !== k))
+  }
+
+  const addCustomField = () => {
+    setCustomFields((prev) => [...prev, { id: uid(), label: '', value: '' }])
+  }
+
+  const updateCustomField = (fieldId: string, patch: Partial<CustomField>) => {
+    setCustomFields((prev) => prev.map((cf) => (cf.id === fieldId ? { ...cf, ...patch } : cf)))
+  }
+
+  const removeCustomField = (fieldId: string) => {
+    setCustomFields((prev) => prev.filter((cf) => cf.id !== fieldId))
+  }
+
   const resolvedCategory = prefillCategory || (f.product.trim() || f.styleNo.trim() ? styleCategory(f.product, f.styleNo || f.styleName) : '')
   const backUrl = resolvedCategory ? `/product-master/category/${encodeURIComponent(resolvedCategory)}` : '/product-master'
   const backLabel = resolvedCategory || 'Product Master'
@@ -84,7 +122,7 @@ export default function StyleDetail() {
   }
 
   const bomPc = bomPerPiece(fromBomDraft(bom))
-  const chargesPc = chargesPerPiece(fromChargesDraft(charges))
+  const chargesPc = processChargesSummary({ charges: fromChargesDraft(charges), processCharges, measure: existing?.fabricPerPieceUnit ?? 'kg' }, 0, 0).perPiece
   const stdCost = round2(bomPc + chargesPc)
 
   const save = () => {
@@ -100,6 +138,8 @@ export default function StyleDetail() {
     const input = {
       ...f,
       styleNoRevised: '',
+      hiddenFields,
+      customFields,
       ...(existing?.colour ? { colour: existing.colour } : {}),
       ...(existing?.gsm ? { gsm: existing.gsm } : {}),
       ...(existing?.width ? { width: existing.width } : {}),
@@ -146,30 +186,88 @@ export default function StyleDetail() {
         {/* 1. Style details */}
         <Card title="1. Style details">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Field label="Style Name">
-              <Input value={f.styleName} onChange={(e) => set('styleName', e.target.value)} placeholder="e.g. TRN 1000" />
-            </Field>
-            <Field label="Style No" required error={error}>
-              <Input value={f.styleNo} onChange={(e) => set('styleNo', e.target.value)} placeholder="e.g. TRN 1000" />
-            </Field>
-            <Field label="Product">
-              <Combo value={f.product} options={opts.product} onValue={(v) => set('product', v)} placeholder="e.g. Round Neck Tshirt" />
-            </Field>
-            <Field label="Sleeves">
-              <Combo value={f.sleeves} options={opts.sleeves} onValue={(v) => set('sleeves', v)} placeholder="e.g. Half" />
-            </Field>
-            <Field label="Fabric">
-              <Combo value={f.fabric} options={opts.fabric} onValue={(v) => set('fabric', v)} placeholder="e.g. Dot Net" />
-            </Field>
-            <Field label="Pattern / Style">
-              <Combo value={f.pattern} options={opts.pattern} onValue={(v) => set('pattern', v)} placeholder="e.g. Solid plain logo" />
-            </Field>
-            <Field label="Status">
-              <Combo value={f.status} options={opts.status} onValue={(v) => set('status', v)} placeholder="e.g. Regular" />
-            </Field>
-            <Field label="Box Mode (pieces per box)">
-              <Combo numeric value={f.boxMode} options={opts.boxMode} onValue={(v) => set('boxMode', v)} placeholder="e.g. 20" />
-            </Field>
+            {STYLE_FIELD_META.filter((m) => !hiddenFields.includes(m.key)).map((m) => {
+              const labelEl = m.required ? (
+                m.label
+              ) : (
+                <span className="flex items-center justify-between gap-2">
+                  <span>{m.label}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${m.label} field`}
+                    onClick={() => hideField(m.key)}
+                    className="rounded px-1 text-base leading-none text-slate-400 hover:bg-red-50 hover:text-red-600"
+                    title={`Remove ${m.label}`}
+                  >
+                    ×
+                  </button>
+                </span>
+              )
+              return (
+                <Field key={m.key} label={labelEl} required={m.required} error={m.key === 'styleNo' ? error : undefined}>
+                  {m.combo ? (
+                    <Combo
+                      value={f[m.key]}
+                      options={opts[m.key as keyof typeof opts]}
+                      numeric={m.numeric}
+                      onValue={(v) => set(m.key, v)}
+                      placeholder={m.placeholder}
+                    />
+                  ) : (
+                    <Input value={f[m.key]} onChange={(e) => set(m.key, e.target.value)} placeholder={m.placeholder} />
+                  )}
+                </Field>
+              )
+            })}
+            {customFields.map((cf, idx) => (
+              <div key={cf.id} className="space-y-1">
+                <div className="flex items-center justify-between gap-1.5">
+                  <Combo
+                    aria-label={`Custom field ${idx + 1} name`}
+                    className="!min-h-7 border-dashed bg-slate-50/70 !py-0.5 text-xs font-medium text-slate-700"
+                    value={cf.label}
+                    options={EXTRA_STYLE_FIELD_SUGGESTIONS}
+                    onValue={(v) => updateCustomField(cf.id, { label: v })}
+                    placeholder={`Field ${idx + 1} name`}
+                  />
+                  <button
+                    type="button"
+                    aria-label={`Delete field ${cf.label || idx + 1}`}
+                    onClick={() => removeCustomField(cf.id)}
+                    className="grid size-7 shrink-0 place-items-center rounded text-base leading-none text-slate-400 hover:bg-red-50 hover:text-red-600"
+                    title="Remove field"
+                  >
+                    ×
+                  </button>
+                </div>
+                <Input
+                  aria-label={`${cf.label || `Field ${idx + 1}`} value`}
+                  value={cf.value}
+                  onChange={(e) => updateCustomField(cf.id, { value: e.target.value })}
+                  placeholder="Enter value"
+                />
+              </div>
+            ))}
+          </div>
+          <div className="mt-3 space-y-2">
+            {hiddenFields.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-medium text-slate-500">Restore field:</span>
+                {STYLE_FIELD_META.filter((m) => hiddenFields.includes(m.key)).map((m) => (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => restoreField(m.key)}
+                    className="rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-indigo-400 hover:text-indigo-700"
+                  >
+                    + {m.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <Button variant="secondary" full className="border-dashed" onClick={addCustomField}>
+              + Add field
+            </Button>
           </div>
         </Card>
 
@@ -186,6 +284,7 @@ export default function StyleDetail() {
             processCharges={processCharges}
             onProcessChange={setProcessCharges}
             measure={existing?.fabricPerPieceUnit ?? 'kg'}
+            styleContext={{ styleId: f.styleNo, styleName: f.styleName, product: f.product }}
           />
         </Card>
 

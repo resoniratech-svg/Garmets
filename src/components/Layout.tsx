@@ -4,7 +4,13 @@ import { stepOf } from '../data/derived'
 import { useData } from '../data/store'
 import { cx, Icon, Modal, UnitTag } from './ui'
 
-type NavItem = { to: string; label: string; phoneLabel?: string; icon: Parameters<typeof Icon>[0]['name']; count?: number }
+type NavItem = {
+  to: string
+  label: string
+  phoneLabel?: string
+  icon: Parameters<typeof Icon>[0]['name']
+  count?: number
+}
 
 function useNav(): NavItem[] {
   const { db, user } = useData()
@@ -13,8 +19,7 @@ function useNav(): NavItem[] {
     return [
       { to: '/home', label: 'Home', icon: 'home' },
       { to: '/inward', label: 'Inward', icon: 'inward' },
-      { to: '/product-master', label: 'Product Master', phoneLabel: 'Product Master', icon: 'styles' },
-      { to: '/fabric-master', label: 'Fabric Master (Stock)', phoneLabel: 'Fabric', icon: 'stock' },
+      { to: '/masters', label: 'Masters', icon: 'masters' },
       { to: '/production', label: 'Production', icon: 'productions' },
       { to: '/job-workers', label: 'Job Workers', icon: 'workers' },
       { to: '/finished-goods', label: 'Finished Goods', icon: 'finished' },
@@ -38,8 +43,8 @@ function Brand({ to }: { to: string }) {
   )
 }
 
-/** Owner's phone bar: Inward · Product Master · Fabric · Production · More */
-const PHONE_MAIN = ['/inward', '/product-master', '/fabric-master', '/production']
+/** Owner's phone bar: Home · Inward · Masters · Production · More */
+const PHONE_MAIN = ['/home', '/inward', '/masters', '/production']
 
 export default function Layout() {
   const { user, logout } = useData()
@@ -61,7 +66,7 @@ export default function Layout() {
         <div className="px-5 py-5">
           <Brand to={homePath} />
         </div>
-        <nav className="flex-1 space-y-1 px-3">
+        <nav className="flex-1 space-y-1 overflow-y-auto px-3 pb-3">
           {nav.map((n) => (
             <NavLink
               key={n.to}
@@ -69,7 +74,9 @@ export default function Layout() {
               className={({ isActive }) =>
                 cx(
                   'flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm font-semibold',
-                  isActive ? 'bg-indigo-600 text-white' : 'text-slate-700 hover:bg-white',
+                  isActive || (n.to === '/masters' && (pathname.startsWith('/product-master') || pathname.startsWith('/fabric-master')))
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-700 hover:bg-white',
                 )
               }
             >

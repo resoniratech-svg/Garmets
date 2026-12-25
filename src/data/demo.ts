@@ -1,6 +1,6 @@
 import { emptyCharges } from './constants'
+import { buildInitialMasters } from './mastersSeed'
 import { finYear, round2 } from './format'
-import { seedStyles } from './styles'
 import type {
   BomRow,
   Charges,
@@ -16,6 +16,7 @@ import type {
   StepStatus,
   StyleDetails,
   UnitId,
+  VendorRate,
   WorkForm,
 } from './types'
 
@@ -132,6 +133,118 @@ function style(s: Partial<StyleDetails>): StyleDetails {
     sleeves: 'N/A',
     fabric: '',
     ...s,
+  }
+}
+
+/** Default person-wise process rate card test data (3 job workers). */
+export function seedVendorRates(updatedAt = new Date().toISOString().slice(0, 16)): VendorRate[] {
+  const rows: Array<[string, string, number]> = [
+    // Person 1: Ramesh
+    ['Ramesh', 'cutting', 6],
+    ['Ramesh', 'stitching', 65],
+    ['Ramesh', 'khajaButton', 6],
+    ['Ramesh', 'checking', 4],
+    ['Ramesh', 'finishing', 5],
+    ['Ramesh', 'steamIron', 4],
+    ['Ramesh', 'packing', 3],
+    // Person 2: Suresh
+    ['Suresh', 'cutting', 5],
+    ['Suresh', 'stitching', 56],
+    ['Suresh', 'printing', 12],
+    ['Suresh', 'washing', 10],
+    ['Suresh', 'checking', 3],
+    ['Suresh', 'steamIron', 3],
+    ['Suresh', 'packing', 2.5],
+    // Person 3: Kavitha
+    ['Kavitha', 'stitching', 60],
+    ['Kavitha', 'printing', 15],
+    ['Kavitha', 'embroidery', 18],
+    ['Kavitha', 'washing', 12],
+    ['Kavitha', 'finishing', 6],
+    ['Kavitha', 'steamIron', 3.5],
+    ['Kavitha', 'packing', 3],
+  ]
+  return rows.map(([vendor, chargeKey, rate], idx) => ({
+    id: `vr_seed_${idx + 1}`,
+    vendor,
+    chargeKey,
+    rate,
+    basis: 'per_piece',
+    updatedAt,
+  }))
+}
+
+export const PERMANENT_4COL_INWARD_ID = 'in_perm_4col'
+
+/** Permanent default 4-colour 23-roll inward (Biscuit, Black, Airforce, Mehendi — 596.92 kg, fully available). */
+export function buildPermanentFourColourInward(): Inward {
+  const grd = daysAgo(0).slice(0, 10)
+  const fabId = 'fb_perm_4col_1'
+  const specs: [string, number, number][] = [
+    // Biscuit (1-5)
+    ['Biscuit', 25.02, 6],
+    ['Biscuit', 25.6, 8],
+    ['Biscuit', 25.4, 8],
+    ['Biscuit', 25.4, 8],
+    ['Biscuit', 26.2, 9],
+    // Black (6-10)
+    ['Black', 26.0, 8],
+    ['Black', 25.2, 8],
+    ['Black', 26.2, 8],
+    ['Black', 25.5, 9],
+    ['Black', 25.4, 9],
+    // Airforce (11-15)
+    ['Airforce', 26.4, 8],
+    ['Airforce', 26.0, 8],
+    ['Airforce', 24.8, 8],
+    ['Airforce', 24.4, 9],
+    ['Airforce', 25.9, 8],
+    // Mehendi (16-23)
+    ['Mehendi', 25.8, 7],
+    ['Mehendi', 24.4, 8],
+    ['Mehendi', 26.6, 8],
+    ['Mehendi', 29.5, 8],
+    ['Mehendi', 26.7, 9],
+    ['Mehendi', 28.9, 8],
+    ['Mehendi', 26.8, 8],
+    ['Mehendi', 24.8, 8],
+  ]
+  const pieces: Piece[] = specs.map(([colour, qty, layQty], i) => ({
+    id: `pc_perm_4col_${i + 1}`,
+    sno: i + 1,
+    fabricId: fabId,
+    type: 'Roll',
+    qty,
+    unit: 'kg',
+    usedQty: 0,
+    rate: 245,
+    colour,
+    parcelNo: '1',
+    layQty,
+  }))
+  const billQty = round2(pieces.reduce((s, p) => s + p.qty, 0))
+  const billAmount = round2(pieces.reduce((s, p) => s + p.qty * p.rate, 0))
+  return {
+    id: PERMANENT_4COL_INWARD_ID,
+    no: `KNR1521/${finYear(grd)}`,
+    grd,
+    date: grd,
+    supplier: 'Sri Balaji Fabrics',
+    supplierLocation: 'Surat',
+    transport: 'Mahabatco',
+    lrNo: 'SRT 1-1685815',
+    lot: 23,
+    billNo: '159/S',
+    billDate: grd,
+    billAmount,
+    billUnit: 'kg',
+    billQty,
+    fabrics: [{ id: fabId, name: 'ZURIC 4 way lycra', price: 245, gsm: '220', width: '58' }],
+    pieces,
+    createdAt: daysAgo(0),
+    fabric: 'ZURIC 4 way lycra',
+    measure: 'kg',
+    rate: 245,
   }
 }
 
@@ -487,13 +600,34 @@ export function buildDemo(): DB {
   }
   p9.balanceReturns = [{ date: backDate, qty: back, pieceId: backPiece }]
 
+  const fourCol = buildPermanentFourColourInward()
+
   return {
-    inwards: [multi, ret, dobby, agarwal, vamshi, krishna, tirupathi].sort((a, b) => b.grd.localeCompare(a.grd)),
+    inwards: [fourCol, multi, ret, dobby, agarwal, vamshi, krishna, tirupathi].sort((a, b) => b.grd.localeCompare(a.grd)),
     productions: productions.reverse(),
-    nextInward: 1521,
+    nextInward: 1522,
     nextProduction: 14,
     nextIssue: 212,
-    styles: seedStyles(daysAgo(30)),
+    styles: [],
+    vendorRates: seedVendorRates(daysAgo(1)),
+    masters: buildInitialMasters(),
     version: 6,
+  }
+}
+
+/** Reset data with all inwards 100% available (no stock pre-used by demo productions). */
+export function buildFullAvailableDemo(): DB {
+  const base = buildDemo()
+  return {
+    ...base,
+    inwards: base.inwards
+      .filter((inw) => inw.kind !== 'balanceReturn')
+      .map((inw) => ({
+        ...inw,
+        pieces: inw.pieces.map((pc) => ({ ...pc, usedQty: 0, usedIn: undefined })),
+      })),
+    productions: [],
+    nextProduction: 1,
+    nextIssue: 100,
   }
 }

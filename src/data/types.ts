@@ -33,15 +33,21 @@ export interface InwardFabric {
 
 export interface Piece {
   id: string
+  /** Persistent readable Roll / Lump ID (e.g. KNR1521-R1) */
+  code?: string
   sno: number
   /** Which fabric of the inward (Particular) */
   fabricId: string
   type: PieceType
   qty: number
+  /** Per-roll unit ('kg' or 'm'). Falls back to inward's billUnit when omitted. */
+  unit?: Measure
   /** Quantity taken by productions (0..qty) */
   usedQty: number
   rate: number
+  colour?: string
   parcelNo?: string
+  layQty?: number
   /** Optional roll-specific recorded conversion (never assumed globally) */
   altQty?: number
   altMeasure?: Measure
@@ -49,7 +55,7 @@ export interface Piece {
   /** Legacy: id of the production that used this whole piece */
   usedIn?: string
   /** Where the piece came from (missing = an inward bill) */
-  source?: { kind: 'inward' | 'balanceReturn'; productionId?: string }
+  source?: { kind: 'inward' | 'balanceReturn'; productionId?: string; cuttingEntryId?: string }
 }
 
 export interface Inward {
@@ -75,8 +81,9 @@ export interface Inward {
   createdAt: string
   /** 'balanceReturn' = fabric left over from a production, put back in stock (not shown in the Inward list) */
   kind?: 'inward' | 'balanceReturn'
-  /** for a balance return: the production it came from */
+  /** for a balance return: the production (and optional cutting entry) it came from */
   productionId?: string
+  cuttingEntryId?: string
   /** Legacy fields kept for old records */
   fabric?: string
   measure?: Measure
@@ -94,6 +101,12 @@ export interface SizeGroup {
   makingRate?: number
 }
 
+export interface CustomField {
+  id: string
+  label: string
+  value: string
+}
+
 export interface StyleDetails {
   styleName: string
   styleId: string
@@ -109,6 +122,10 @@ export interface StyleDetails {
   width?: string
   /** Design / decoration, e.g. Chest printing */
   pattern?: string
+  /** Optional standard field keys removed by the user */
+  hiddenFields?: string[]
+  /** Extra custom fields added manually */
+  customFields?: CustomField[]
   /** Product Master row this was picked from */
   masterId?: string
 }
@@ -152,13 +169,33 @@ export type ChargeKey =
 export type Charges = Record<ChargeKey, number>
 
 export interface ProcessChargeConfig {
-  key: ChargeKey
+  key: string
+  label?: string
   enabled: boolean
   rate: number
   basis: ChargeBasis
   doneBy: DoneBy
   vendor?: string
   effectiveDate?: string
+}
+
+/** Saved rate card entry per Job Worker / Vendor / Client and process */
+export interface VendorRate {
+  id: string
+  /** Job Worker / Vendor / Client name */
+  vendor: string
+  /** Process / Charge key (e.g. 'stitching', 'printing', or custom key) */
+  chargeKey: string
+  /** Optional custom process label */
+  label?: string
+  /** Rate in ₹ */
+  rate: number
+  basis: ChargeBasis
+  /** Optional style code or name scope */
+  style?: string
+  /** Optional product or category scope */
+  product?: string
+  updatedAt?: string
 }
 
 /** One row of the Product Master (design list) */
@@ -180,6 +217,8 @@ export interface StyleMaster {
   status: string
   /** Pieces in each box, e.g. 20 */
   boxMode?: string
+  hiddenFields?: string[]
+  customFields?: CustomField[]
   /** Fabric needed for one piece, e.g. 0.5 */
   fabricPerPiece?: number
   fabricPerPieceUnit?: Measure
@@ -200,10 +239,53 @@ export interface CuttingBatch {
   batchNo: string
   sizeGroup?: string
   sizes?: string
+  rawQty?: number
+  onePiece?: number
+  pieceLabel?: string
+  pieceIds?: string[]
   pieces: number
   consumed: number
   scrapWastage: number
   reusableLeftover: number
+}
+
+export interface CuttingColourRoll {
+  id: string
+  weightKg: number
+  layQty: number
+}
+
+export type BalanceDisposition = 'balance' | 'wastage' | 'split'
+
+export interface CuttingColourRow {
+  id: string
+  pieceId?: string
+  fabricName?: string
+  pieceType?: PieceType
+  weightKg?: number
+  unit?: Measure
+  rate?: number
+  inwardNo?: string
+  parcelNo?: string
+  remarks?: string
+  laySize: string
+  layAvgKg: string
+  layQty: string
+}
+
+export interface CuttingColourEntry {
+  id: string
+  colour: string
+  /** Supporting fabric weight for this colour (used to compute Production Wastage = Total Fabric Weight - Consumed Qty). */
+  totalFabricWeightKg?: number
+  /** Clean 7-field cutting records for this colour (one row by default, or multiple via Add Row). */
+  rows?: CuttingColourRow[]
+  rolls: CuttingColourRoll[]
+  laySize: string
+  layAvgKg: string
+  layQtyOverride?: string
+  balanceDisposition?: BalanceDisposition
+  scrapWastageKg?: string
 }
 
 export interface DispatchInfo {
@@ -232,6 +314,7 @@ export interface WorkForm {
   responsible?: string
   remarks?: string
   cuttingBatches?: CuttingBatch[]
+  colourCuttings?: CuttingColourEntry[]
   dispatchInfo?: DispatchInfo
 }
 
@@ -275,6 +358,10 @@ export interface Step {
   jobWorker?: string
   /** Job worker receipts (several allowed) */
   receipts: Receipt[]
+  /** Job-worker / client-specific charge rate agreed when sending this stage */
+  rate?: number
+  /** Charge basis for the agreed job-worker rate */
+  rateBasis?: ChargeBasis
   /** Why the owner confirmed while pieces were still pending */
   pendingReason?: string
   /** Packing only: packed pieces by colour and size */
@@ -308,6 +395,37 @@ export interface BalanceReturn {
   date: string
   qty: number
   pieceId: string
+  cuttingEntryId?: string
+  batchId?: string
+  label?: string
+}
+
+/** Independent cutting entry inside a single Production Order */
+export interface CuttingEntry {
+  id: string
+  /** Cutting label, e.g. Cut #1, Cut #2 */
+  name: string
+  createdAt: string
+  /** Unit of this cutting entry's fabric stock, allocation, consumption & costing */
+  measure: Measure
+  productionType?: ProductionType
+  manufacturingMethod: ManufacturingMethod
+  /** Roll/lump quantities allocated specifically to this cutting entry */
+  takes: ProductionTake[]
+  /** Style assigned to this cutting entry */
+  style: StyleDetails
+  /** BOM loaded/edited for this cutting entry */
+  bom: BomRow[]
+  /** Applicable process/making charges for this cutting entry */
+  charges: Charges
+  processCharges?: ProcessChargeConfig[]
+  /** Cutting Master record for this cutting entry */
+  cuttingForm?: WorkForm
+  cuttingStatus?: 'pending' | 'submitted' | 'confirmed'
+  cuttingSubmittedAt?: string
+  cuttingConfirmedAt?: string
+  /** Reusable leftovers returned back to stock from this cutting entry */
+  balanceReturns: BalanceReturn[]
 }
 
 export interface Production {
@@ -343,6 +461,138 @@ export interface Production {
   processCharges?: ProcessChargeConfig[]
   /** Left-over fabric put back in stock */
   balanceReturns: BalanceReturn[]
+  /** Multiple independent cutting entries within this single production order */
+  cuttingEntries?: CuttingEntry[]
+}
+
+export interface ProductCategoryMaster {
+  id: string
+  name: string
+  types: string[]
+}
+
+export interface ProductMasterConfig {
+  styleFields: string[]
+  categories: ProductCategoryMaster[]
+  sizes: string[]
+}
+
+export interface SupplierMaster {
+  id: string
+  name: string
+  mobile: string
+  category: string
+  address: string
+  city: string
+  pinNo: string
+  state: string
+  gstNo: string
+  transportName: string
+  crossingTransport: string
+}
+
+export interface CustomerMaster {
+  id: string
+  name: string
+  mobile: string
+  address: string
+  city: string
+  gstNo: string
+  state: string
+  transport: string
+  crossingTransport: string
+}
+
+export interface JobUnitMaster {
+  id: string
+  code: string
+  unitName: string
+  workerName: string
+  mobile: string
+  address: string
+  city: string
+  gstNo: string
+  workTypes: string[]
+}
+
+export interface TransportMaster {
+  id: string
+  name: string
+  code: string
+  address: string
+  city: string
+  gstNo: string
+  transportType: string
+  contactPerson: string
+  mobile: string
+  bookingLocation: string
+  deliveryLocation: string
+  crossingDelivery: string
+  chargePerKg: string
+  fixedParcelRate: string
+}
+
+export interface FabricMaster {
+  id: string
+  name: string
+  fabricType: string
+  category: string
+  description: string
+  supplierName: string
+  purchaseUnit: string
+  purchaseRate: number
+  gsm: string
+  width: string
+  composition: string
+  fabricMode: string
+  image?: string
+}
+
+export interface BomTemplateMaterial {
+  id: string
+  name: string
+  qty: number
+  unit: string
+  rate: number
+}
+
+export interface BomTemplateCharge {
+  id: string
+  name: string
+  qty: number
+  rate: number
+}
+
+export interface BomTemplateSizeRow {
+  id: string
+  sizeLabel: string
+  fabAvg: number
+}
+
+export interface BomTemplate {
+  id: string
+  name: string
+  styleName: string
+  styleNo: string
+  brand: string
+  productCategory: string
+  productType: string
+  fabricType: string
+  fabricRate: number
+  materials: BomTemplateMaterial[]
+  jobWorkCharges: BomTemplateCharge[]
+  additionalCharges: BomTemplateCharge[]
+  sizePrices: BomTemplateSizeRow[]
+}
+
+export interface MastersData {
+  productConfig: ProductMasterConfig
+  suppliers: SupplierMaster[]
+  customers: CustomerMaster[]
+  jobUnits: JobUnitMaster[]
+  transports: TransportMaster[]
+  fabrics: FabricMaster[]
+  boms: BomTemplate[]
 }
 
 export interface DB {
@@ -350,6 +600,12 @@ export interface DB {
   productions: Production[]
   styles: StyleMaster[]
   materials?: RawMaterialItem[]
+  /** Client / Vendor / Job Worker-specific process rate card */
+  vendorRates?: VendorRate[]
+  /** Standalone master records (Product config, Party, Transport, Fabric, BOM) */
+  masters?: MastersData
+  /** Reusable swatch images keyed by lowercase colour name */
+  colourImages?: Record<string, string>
   nextInward: number
   nextProduction: number
   nextIssue: number

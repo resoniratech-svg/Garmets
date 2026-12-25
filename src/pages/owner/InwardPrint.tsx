@@ -9,6 +9,10 @@ export default function InwardPrint() {
 
   const totalKg = round2(inwards.filter((i) => inwardUnit(i) === 'kg').reduce((s, i) => s + inwardFabricTotals(i).totalQty, 0))
   const totalM = round2(inwards.filter((i) => inwardUnit(i) === 'm').reduce((s, i) => s + inwardFabricTotals(i).totalQty, 0))
+  const billKg = round2(inwards.filter((i) => inwardUnit(i) === 'kg').reduce((s, i) => s + (i.billQty || 0), 0))
+  const billM = round2(inwards.filter((i) => inwardUnit(i) === 'm').reduce((s, i) => s + (i.billQty || 0), 0))
+  const diffKg = round2(totalKg - billKg)
+  const diffM = round2(totalM - billM)
   const totalPieces = inwards.reduce((s, i) => s + i.pieces.length, 0)
   const totalBillAmt = round2(inwards.reduce((s, i) => s + (i.billAmount || 0), 0))
 
@@ -79,8 +83,18 @@ export default function InwardPrint() {
           <div className="mt-4 flex flex-wrap justify-between gap-4 border border-slate-800 bg-slate-50 px-3 py-2 text-xs font-semibold print:bg-slate-50">
             <span>Total Inwards: {inwards.length}</span>
             <span>Total Pieces: {totalPieces}</span>
-            {totalKg > 0 && <span>Total Kgs: {qty(totalKg, 'kg')}</span>}
-            {totalM > 0 && <span>Total Meters: {qty(totalM, 'm')}</span>}
+            {totalKg > 0 && (
+              <span>
+                Kgs: {qty(totalKg, 'kg')} vs Bill {qty(billKg, 'kg')} (
+                {diffKg === 0 ? 'Matched ✓' : diffKg > 0 ? `Excess +${num(diffKg)} kg` : `Shortage −${num(Math.abs(diffKg))} kg`})
+              </span>
+            )}
+            {totalM > 0 && (
+              <span>
+                Meters: {qty(totalM, 'm')} vs Bill {qty(billM, 'm')} (
+                {diffM === 0 ? 'Matched ✓' : diffM > 0 ? `Excess +${num(diffM)} m` : `Shortage −${num(Math.abs(diffM))} m`})
+              </span>
+            )}
             <span>Total Bill Amount: {money(totalBillAmt)}</span>
           </div>
         </>

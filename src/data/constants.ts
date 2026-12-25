@@ -67,7 +67,7 @@ export const USERS: User[] = [
   ...UNITS.map((u) => ({ id: u.id, name: u.name, role: u.id as Role })),
 ]
 
-export const PRODUCTS = ['Shirt', 'T-shirt', 'Lower', 'Short', 'Long Short', 'Cargo Lower', 'Cargo Shorts', 'Boxers']
+export const PRODUCTS = ['Shirt', 'T-shirt', 'Lower', 'Short', 'Long Short', 'Cargo Lower', 'Cargo Shorts']
 export const GENDERS = ['Men', 'Boys', 'Men & Boys']
 export const MODELS = ['Regular', 'Slim Fit', 'Semi Baggy', 'Mid Length', 'Knee Length', 'N/A']
 export const STYLE_STATUSES = ['Regular', 'Close', 'Suspense', 'Sport Team', 'N/A']
@@ -106,7 +106,6 @@ export type WorkTextKey = 'laySize' | 'layAvg' | 'layQty' | 'onePiece' | 'prodQt
 export const WORK_FIELDS: { key: WorkTextKey; label: string; numeric: boolean; required?: boolean }[] = [
   { key: 'laySize', label: 'Lay Marking Size (meters)', numeric: false },
   { key: 'layAvg', label: 'Lay Marking Avg', numeric: true },
-  { key: 'layQty', label: 'Lay Marking Qty (no. of pieces)', numeric: true },
   { key: 'onePiece', label: 'One Piece Avg', numeric: true },
   { key: 'prodQty', label: 'Production Qty', numeric: true, required: true },
   { key: 'consumed', label: 'Production Consumed Qty (raw qty)', numeric: true },
@@ -132,7 +131,62 @@ export const COMPANY = {
   website: 'www.torchbearersports.in',
 }
 
-export const COLOURS = ['Black', 'Navy', 'Grey', 'White', 'Red', 'Royal Blue', 'Maroon', 'Olive', 'Khaki']
+export const COLOURS = [
+  'Black',
+  'Biscuit',
+  'Mehendi',
+  'Airforce',
+  'Navy Blue',
+  'Navy',
+  'Grey',
+  'White',
+  'Red',
+  'Royal Blue',
+  'Maroon',
+  'Olive',
+  'Khaki',
+]
+
+export const COLOUR_PALETTE: Record<string, [string, string]> = {
+  black: ['#1e2024', '#0b0c0e'],
+  biscuit: ['#c9ad7c', '#9d8052'],
+  mehendi: ['#627038', '#3e4a20'],
+  mehandi: ['#627038', '#3e4a20'],
+  mehandii: ['#627038', '#3e4a20'],
+  airforce: ['#5d7e9c', '#3c5975'],
+  airfirce: ['#5d7e9c', '#3c5975'],
+  'navy blue': ['#1e325c', '#101d3b'],
+  navy: ['#1e325c', '#101d3b'],
+  grey: ['#7c838d', '#545a63'],
+  gray: ['#7c838d', '#545a63'],
+  white: ['#f3f4f6', '#d6dae0'],
+  red: ['#b92828', '#7f1616'],
+  'royal blue': ['#284fb5', '#17327d'],
+  maroon: ['#6e1d2a', '#461019'],
+  olive: ['#656b38', '#424722'],
+  khaki: ['#b39f72', '#87754b'],
+  beige: ['#d8c5a3', '#b09a75'],
+  cream: ['#ede4cf', '#cbbda0'],
+  mustard: ['#c99628', '#966c14'],
+  'bottle green': ['#1d4f38', '#0f3021'],
+  green: ['#2d6a45', '#1a422a'],
+  'sky blue': ['#68a5d8', '#3f76a6'],
+  wine: ['#5f2036', '#3c1120'],
+  coffee: ['#5c4033', '#3a251c'],
+  charcoal: ['#36393f', '#1e2024'],
+}
+
+export function resolveColourSwatchHex(colour: string): [string, string] {
+  const norm = colour.trim().toLowerCase()
+  if (!norm) return ['#cbd5e1', '#94a3b8']
+  if (COLOUR_PALETTE[norm]) return COLOUR_PALETTE[norm]
+  for (const [key, pair] of Object.entries(COLOUR_PALETTE)) {
+    if (norm.includes(key)) return pair
+  }
+  let hash = 0
+  for (let i = 0; i < norm.length; i++) hash = (hash * 31 + norm.charCodeAt(i)) % 360
+  return [`hsl(${hash}, 38%, 48%)`, `hsl(${hash}, 42%, 30%)`]
+}
 
 export const CHARGE_ROWS: { key: ChargeKey; label: string }[] = [
   { key: 'cutting', label: 'Cutting Charges' },
@@ -149,6 +203,35 @@ export const CHARGE_ROWS: { key: ChargeKey; label: string }[] = [
 ]
 
 export const CHARGE_KEYS = CHARGE_ROWS.map((r) => r.key)
+
+export function chargeLabel(key: string, customLabel?: string): string {
+  if (customLabel?.trim()) return customLabel.trim()
+  return CHARGE_ROWS.find((r) => r.key === key)?.label ?? key
+}
+
+const UNIT_TO_CHARGE_KEY: Partial<Record<UnitId, ChargeKey>> = {
+  cutting: 'cutting',
+  stitching: 'stitching',
+  printing: 'printing',
+  embroidery: 'embroidery',
+  washing: 'washing',
+  checking: 'checking',
+  steam: 'steamIron',
+  packing: 'packing',
+}
+
+export function unitChargeKey(unit: UnitId): ChargeKey | null {
+  return UNIT_TO_CHARGE_KEY[unit] ?? null
+}
+
+export function chargeKeyUnit(key: string): UnitId | null {
+  for (const [u, ck] of Object.entries(UNIT_TO_CHARGE_KEY)) {
+    if (ck === key) return u as UnitId
+  }
+  return null
+}
+
+export const EXTRA_STYLE_FIELD_SUGGESTIONS = ['Fit', 'Collar', 'Pocket', 'Gender', 'Model', 'GSM', 'Width', 'Colour']
 
 export const emptyProcessCharges = (c?: Partial<Charges>): ProcessChargeConfig[] =>
   CHARGE_ROWS.map(({ key }) => ({

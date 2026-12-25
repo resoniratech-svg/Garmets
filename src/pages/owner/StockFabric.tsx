@@ -1,7 +1,7 @@
 import { useNavigate, useParams } from 'react-router'
 import { BackLink, StatusBadge } from '../../components/shared'
 import { Badge, Card, DataList, EmptyState, PageTitle } from '../../components/ui'
-import { fabricSummaries, inwardFabricOfPiece, inwardUnit, pieceAvailable, pieceUsed, stockKey } from '../../data/derived'
+import { fabricSummaries, inwardFabricOfPiece, pieceAvailable, pieceCode, pieceUnit, pieceUsed, stockKey } from '../../data/derived'
 import { fmtDate, money, qty } from '../../data/format'
 import { useData } from '../../data/store'
 
@@ -11,10 +11,9 @@ export default function StockFabric() {
   const navigate = useNavigate()
   const g = fabricSummaries(db).find((x) => x.key === key)
   const rows = db.inwards.flatMap((inw) => {
-    const u = inwardUnit(inw)
     return inw.pieces
-      .filter((pc) => stockKey(inwardFabricOfPiece(inw, pc).name, u) === key && pieceAvailable(pc) > 0.004)
-      .map((piece) => ({ inw, piece, avail: pieceAvailable(piece), used: pieceUsed(piece), measure: u }))
+      .filter((pc) => stockKey(inwardFabricOfPiece(inw, pc).name, pieceUnit(inw, pc)) === key && pieceAvailable(pc) > 0.004)
+      .map((piece) => ({ inw, piece, avail: pieceAvailable(piece), used: pieceUsed(piece), measure: pieceUnit(inw, piece) }))
   })
 
   if (!g)
@@ -87,8 +86,10 @@ export default function StockFabric() {
             rows={rows}
             rowKey={(r) => r.piece.id}
             columns={[
+              { label: 'ID', cell: (r) => <span className="font-mono text-xs font-semibold text-indigo-700">{pieceCode(r.inw, r.piece)}</span> },
               { label: 'Inward No', cell: (r) => r.inw.no },
               { label: 'Supplier', cell: (r) => r.inw.supplier },
+              { label: 'Bale / Parcel', cell: (r) => (r.piece.parcelNo ? `Bale No. ${r.piece.parcelNo}` : '—') },
               { label: 'Type', cell: (r) => r.piece.type },
               {
                 label: 'Available',

@@ -1,8 +1,9 @@
+import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { BackLink, CheckLine } from '../../components/shared'
-import { Badge, Button, Card, EmptyState, Info, PageTitle, useRun } from '../../components/ui'
-import { inwardDate, inwardFabricOfPiece, inwardFabricTotals, inwardUnit, pieceAvailable, pieceStatus, pieceUsed, productionTakes } from '../../data/derived'
-import { fmtDate, money, num, qty, round2 } from '../../data/format'
+import { BackLink, CheckLine, FabricSwatch } from '../../components/shared'
+import { Badge, Button, Card, EmptyState, Info, PageTitle, Segmented, useRun } from '../../components/ui'
+import { inwardDate, inwardFabricOfPiece, inwardFabricTotals, inwardUnit, pieceAvailable, pieceCode, pieceColour, pieceStatus, pieceUnit, pieceUsed, productionTakes } from '../../data/derived'
+import { fmtDate, money, num, num3, qty, round2, round3 } from '../../data/format'
 import { useData } from '../../data/store'
 
 export default function InwardDetail() {
@@ -10,6 +11,7 @@ export default function InwardDetail() {
   const { db, deleteInward } = useData()
   const navigate = useNavigate()
   const run = useRun()
+  const [groupBy, setGroupBy] = useState<'colour' | 'parcel'>('colour')
   const inw = db.inwards.find((i) => i.id === id)
   if (!inw)
     return (
@@ -22,6 +24,7 @@ export default function InwardDetail() {
   const measure = inwardUnit(inw)
   const u = measure === 'kg' ? 'kg' : 'm'
   const summary = inwardFabricTotals(inw)
+  const billMatchTotal = measure === 'kg' ? summary.totalKg : summary.totalM
   const valueDiff = round2(summary.totalValue - (inw.billAmount || 0))
   const usedInProd = inw.pieces.some((p) => pieceUsed(p) > 0.004 || Boolean(p.usedIn))
   const handleDelete = () => {
@@ -65,6 +68,18 @@ export default function InwardDetail() {
               Delete
             </Button>
             <Link
+              to={`/inward/${inw.id}/print`}
+              className="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              🖨 Inward
+            </Link>
+            <Link
+              to={`/inward/${inw.id}/invoice`}
+              className="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              🖨 Invoice
+            </Link>
+            <Link
               to={`/inward/${inw.id}/packing-slip`}
               className="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
             >
@@ -85,8 +100,20 @@ export default function InwardDetail() {
           Delete
         </Button>
         <Link
+          to={`/inward/${inw.id}/print`}
+          className="inline-flex min-h-11 flex-1 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+        >
+          🖨 Inward
+        </Link>
+        <Link
+          to={`/inward/${inw.id}/invoice`}
+          className="inline-flex min-h-11 flex-1 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+        >
+          🖨 Invoice
+        </Link>
+        <Link
           to={`/inward/${inw.id}/packing-slip`}
-          className="inline-flex min-h-11 flex-1 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+          className="inline-flex min-h-11 flex-1 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
         >
           🖨 Packing Slip
         </Link>
@@ -109,9 +136,14 @@ export default function InwardDetail() {
         </dl>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-3 text-sm">
           <span>
-            Entered <b>{qty(summary.totalQty, measure)}</b> vs bill <b>{qty(inw.billQty, measure)}</b>
+            Entered <b>{num3(billMatchTotal)} {u.toUpperCase()}</b> vs bill <b>{num3(inw.billQty)} {u.toUpperCase()}</b>
+            {summary.totalKg > 0 && summary.totalM > 0 && (
+              <span className="ml-2 text-xs text-slate-500">
+                (Total: {num3(summary.totalKg)} KG + {num3(summary.totalM)} MTR)
+              </span>
+            )}
           </span>
-          <CheckLine total={summary.totalQty} bill={inw.billQty} measure={measure} />
+          <CheckLine total={billMatchTotal} bill={inw.billQty} measure={measure} />
         </div>
       </Card>
 
@@ -131,8 +163,12 @@ export default function InwardDetail() {
                 </div>
                 {f && (
                   <div className="text-right text-slate-700">
-                    {f.lumps} lump{f.lumps === 1 ? '' : 's'} · {f.rolls} roll{f.rolls === 1 ? '' : 's'} · <b>{qty(f.qty, measure)}</b> ·{' '}
-                    <span className="font-semibold text-slate-900">{money(f.value)}</span>
+                    {f.lumps} lump{f.lumps === 1 ? '' : 's'} · {f.rolls} roll{f.rolls === 1 ? '' : 's'} ·{' '}
+                    <b>
+                      {[f.qtyKg > 0 ? `${num3(f.qtyKg)} KG` : '', f.qtyM > 0 ? `${num3(f.qtyM)} MTR` : ''].filter(Boolean).join(' + ') ||
+                        qty(f.qty, measure)}
+                    </b>{' '}
+                    · <span className="font-semibold text-slate-900">{money(f.value)}</span>
                   </div>
                 )}
               </li>
@@ -152,64 +188,207 @@ export default function InwardDetail() {
         </div>
       </Card>
 
-      <Card title={`Pieces (${inw.pieces.length})`} className="mt-4">
-        <ul className="divide-y divide-slate-100">
-          {inw.pieces.map((p) => {
-            const fab = inwardFabricOfPiece(inw, p)
-            const avail = pieceAvailable(p)
-            const status = pieceStatus(p)
-            const usages = pieceUsages(p.id, p.usedIn)
-            return (
-              <li key={p.id} className="flex flex-wrap items-center gap-3 py-2.5">
-                <span className="w-6 text-sm text-slate-400">{p.sno}</span>
-                <span className="min-w-24 text-sm font-medium text-slate-900">{fab.name}</span>
-                <span className="w-12 text-sm text-slate-600">{p.type}</span>
-                <span className="flex-1 text-sm">
-                  <b>{num(p.qty)}</b> {u} <span className="text-slate-500">@ {money(fab.price || p.rate)}</span>
-                  {p.parcelNo && <span className="ml-2 text-xs font-medium text-indigo-700">Parcel {p.parcelNo}</span>}
-                  {p.altQty && p.altMeasure && (
-                    <span className="ml-2 text-xs text-slate-500">
-                      ({num(p.altQty)} {p.altMeasure})
-                    </span>
-                  )}
-                  {p.remarks && <span className="ml-2 text-xs text-slate-500">· {p.remarks}</span>}
-                </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {status === 'Available' && <Badge tone="green">Available</Badge>}
-                  {status === 'Partly used' && (
-                    <>
-                      <span className="text-xs text-slate-600">
-                        {usages.map((us, i) => (
-                          <span key={us.id}>
-                            {i > 0 && ', '}
-                            Used {qty(us.qty, measure)} in{' '}
-                            <Link to={`/production/${us.id}`} className="font-semibold text-indigo-700 hover:underline">
-                              {us.no}
-                            </Link>
+      <Card
+        title={`Fabric Roll Details (${inw.pieces.length})`}
+        className="mt-4"
+        action={
+          <Segmented
+            value={groupBy}
+            onChange={setGroupBy}
+            options={[
+              { value: 'colour', label: 'By Colour' },
+              { value: 'parcel', label: 'By Bale / Parcel' },
+            ]}
+          />
+        }
+      >
+        <div className="space-y-4">
+          {(() => {
+            const colourImages = db.colourImages ?? {}
+            if (groupBy === 'parcel') {
+              const parcels: { key: string; label: string; pieces: typeof inw.pieces; kgTotal: number; mTotal: number }[] = []
+              const byKey = new Map<string, (typeof parcels)[number]>()
+              for (const p of inw.pieces) {
+                const rawParcel = p.parcelNo?.trim()
+                const key = rawParcel ? rawParcel.toLowerCase() : '__none__'
+                let g = byKey.get(key)
+                if (!g) {
+                  g = { key, label: rawParcel ? `Bale / Parcel ${rawParcel}` : 'Unassigned Bale / Parcel', pieces: [], kgTotal: 0, mTotal: 0 }
+                  byKey.set(key, g)
+                  parcels.push(g)
+                }
+                g.pieces.push(p)
+                if (pieceUnit(inw, p) === 'kg') g.kgTotal = round3(g.kgTotal + p.qty)
+                else g.mTotal = round3(g.mTotal + p.qty)
+              }
+              return parcels.map((g, gIdx) => (
+                <div key={g.key} className="rounded-xl border border-slate-200 bg-slate-50/40 p-3.5">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2.5">
+                    <div className="text-sm font-bold text-slate-900">
+                      {gIdx + 1}. {g.label} · {g.pieces.length} {g.pieces.length === 1 ? 'Piece' : 'Pieces'}
+                    </div>
+                    <div className="flex flex-wrap gap-2 text-xs font-bold tabular-nums">
+                      {g.kgTotal > 0 && <span className="rounded bg-emerald-50 px-2 py-0.5 text-emerald-700">{num3(g.kgTotal)} KG</span>}
+                      {g.mTotal > 0 && <span className="rounded bg-indigo-50 px-2 py-0.5 text-indigo-700">{num3(g.mTotal)} MTR</span>}
+                    </div>
+                  </div>
+                  <ul className="divide-y divide-slate-200/70">
+                    {g.pieces.map((p, rIdx) => {
+                      const fab = inwardFabricOfPiece(inw, p)
+                      const pUnit = pieceUnit(inw, p)
+                      const pUnitLabel = pUnit === 'kg' ? 'KG' : 'MTR'
+                      const col = pieceColour(inw, p) || fab.colour
+                      const avail = pieceAvailable(p)
+                      const status = pieceStatus(p)
+                      const usages = pieceUsages(p.id, p.usedIn)
+                      return (
+                        <li key={p.id} className="flex flex-wrap items-center gap-3 py-2">
+                          <span className="w-16 text-xs font-semibold text-slate-500">
+                            {p.type} {rIdx + 1}
                           </span>
-                        ))}{' '}
-                        · <b className="text-emerald-700">{qty(avail, measure)} left</b>
-                      </span>
-                      <Badge tone="amber">Partly used</Badge>
-                    </>
-                  )}
-                  {status === 'Used' && (
-                    <>
-                      {usages.map((us) => (
-                        <Link key={us.id} to={`/production/${us.id}`}>
-                          <Badge tone="grey">
-                            Used{us.qty > 0 ? ` ${qty(us.qty, measure)}` : ''} in {us.no}
-                          </Badge>
-                        </Link>
-                      ))}
-                      {usages.length === 0 && <Badge tone="grey">Used</Badge>}
-                    </>
-                  )}
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                            {pieceCode(inw, p)}
+                          </span>
+                          <span className="min-w-24 text-sm font-medium text-slate-900">{fab.name}</span>
+                          {col && <Badge tone="indigo">{col}</Badge>}
+                          <span className="flex-1 text-sm tabular-nums">
+                            <b>{num3(p.qty)}</b> {pUnitLabel} <span className="text-slate-500">@ {money(fab.price || p.rate)}</span>
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {status === 'Available' && <Badge tone="green">Available</Badge>}
+                            {status === 'Partly used' && (
+                              <>
+                                <span className="text-xs text-slate-600">
+                                  {usages.map((us, i) => (
+                                    <span key={us.id}>
+                                      {i > 0 && ', '}
+                                      Used {qty(us.qty, pUnit)} in{' '}
+                                      <Link to={`/production/${us.id}`} className="font-semibold text-indigo-700 hover:underline">
+                                        {us.no}
+                                      </Link>
+                                    </span>
+                                  ))}{' '}
+                                  · <b className="text-emerald-700">{qty(avail, pUnit)} left</b>
+                                </span>
+                                <Badge tone="amber">Partly used</Badge>
+                              </>
+                            )}
+                            {status === 'Used' && <Badge tone="grey">Used</Badge>}
+                          </div>
+                        </li>
+                      )
+                    })}
+                  </ul>
                 </div>
-              </li>
-            )
-          })}
-        </ul>
+              ))
+            }
+            const grouped: { key: string; colour: string; pieces: typeof inw.pieces; kgTotal: number; mTotal: number }[] = []
+            const byKey = new Map<string, (typeof grouped)[number]>()
+            for (const p of inw.pieces) {
+              const c = pieceColour(inw, p) || inwardFabricOfPiece(inw, p).colour || 'Default'
+              const key = c.trim().toLowerCase()
+              let g = byKey.get(key)
+              if (!g) {
+                g = { key, colour: c.trim() || 'Default', pieces: [], kgTotal: 0, mTotal: 0 }
+                byKey.set(key, g)
+                grouped.push(g)
+              }
+              g.pieces.push(p)
+              if (pieceUnit(inw, p) === 'kg') g.kgTotal = round3(g.kgTotal + p.qty)
+              else g.mTotal = round3(g.mTotal + p.qty)
+            }
+            return grouped.map((g, gIdx) => (
+              <div key={g.key} className="rounded-xl border border-slate-200 bg-slate-50/40 p-3.5">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2.5">
+                  <div className="flex items-center gap-3">
+                    <FabricSwatch colour={g.colour} image={colourImages[g.key]} size="sm" showLabel={false} />
+                    <div>
+                      <div className="text-sm font-bold text-slate-900">
+                        {gIdx + 1}. {g.colour} · {g.pieces.length} {g.pieces.length === 1 ? 'Roll' : 'Rolls'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2 text-xs font-bold tabular-nums">
+                    {g.kgTotal > 0 && <span className="rounded bg-emerald-50 px-2 py-0.5 text-emerald-700">{num3(g.kgTotal)} KG</span>}
+                    {g.mTotal > 0 && <span className="rounded bg-indigo-50 px-2 py-0.5 text-indigo-700">{num3(g.mTotal)} MTR</span>}
+                  </div>
+                </div>
+
+                <ul className="divide-y divide-slate-200/70">
+                  {g.pieces.map((p, rIdx) => {
+                    const fab = inwardFabricOfPiece(inw, p)
+                    const pUnit = pieceUnit(inw, p)
+                    const pUnitLabel = pUnit === 'kg' ? 'KG' : 'MTR'
+                    const avail = pieceAvailable(p)
+                    const status = pieceStatus(p)
+                    const usages = pieceUsages(p.id, p.usedIn)
+                    return (
+                      <li key={p.id} className="flex flex-wrap items-center gap-3 py-2">
+                        <span className="w-16 text-xs font-semibold text-slate-500">{p.type} {rIdx + 1}</span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                          {pieceCode(inw, p)}
+                        </span>
+                        <span className="min-w-24 text-sm font-medium text-slate-900">{fab.name}</span>
+                        <span className="w-12 text-xs text-slate-600">{p.type}</span>
+                        <span className="flex-1 text-sm tabular-nums">
+                          <b>{num3(p.qty)}</b> {pUnitLabel} <span className="text-slate-500">@ {money(fab.price || p.rate)}</span>
+                          {p.parcelNo && <span className="ml-2 text-xs font-medium text-indigo-700">Bale No. {p.parcelNo}</span>}
+                          {p.altQty && p.altMeasure && (
+                            <span className="ml-2 text-xs text-slate-500">
+                              ({num(p.altQty)} {p.altMeasure})
+                            </span>
+                          )}
+                          {p.remarks && <span className="ml-2 text-xs text-slate-500">· {p.remarks}</span>}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {status === 'Available' && <Badge tone="green">Available</Badge>}
+                          {status === 'Partly used' && (
+                            <>
+                              <span className="text-xs text-slate-600">
+                                {usages.map((us, i) => (
+                                  <span key={us.id}>
+                                    {i > 0 && ', '}
+                                    Used {qty(us.qty, pUnit)} in{' '}
+                                    <Link to={`/production/${us.id}`} className="font-semibold text-indigo-700 hover:underline">
+                                      {us.no}
+                                    </Link>
+                                  </span>
+                                ))}{' '}
+                                · <b className="text-emerald-700">{qty(avail, pUnit)} left</b>
+                              </span>
+                              <Badge tone="amber">Partly used</Badge>
+                            </>
+                          )}
+                          {status === 'Used' && (
+                            <>
+                              {usages.map((us) => (
+                                <Link key={us.id} to={`/production/${us.id}`}>
+                                  <Badge tone="grey">
+                                    Used{us.qty > 0 ? ` ${qty(us.qty, pUnit)}` : ''} in {us.no}
+                                  </Badge>
+                                </Link>
+                              ))}
+                              {usages.length === 0 && <Badge tone="grey">Used</Badge>}
+                            </>
+                          )}
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            ))
+          })()}
+        </div>
+
+        <div className="mt-4 grid grid-cols-2 gap-2.5 rounded-lg bg-slate-50 p-3 text-xs sm:grid-cols-4">
+          <div>
+            <span className="text-slate-500">Overall KG:</span> <b className="text-emerald-700">{num3(summary.totalKg)} KG</b>
+          </div>
+          <div>
+            <span className="text-slate-500">Overall Meters:</span> <b className="text-indigo-700">{num3(summary.totalM)} MTR</b>
+          </div>
+        </div>
       </Card>
     </>
   )

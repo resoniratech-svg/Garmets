@@ -1,5 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { addInward, confirmStep, createProduction, receive, recordReceipt, returnBalance, saveStyle, sendToUnit, submitWork } from './api'
+import {
+  addCuttingEntry,
+  addInward,
+  confirmStep,
+  createProduction,
+  deleteCuttingEntry,
+  receive,
+  recordReceipt,
+  returnBalance,
+  saveCuttingEntryForm,
+  saveStyle,
+  saveVendorRate,
+  sendToUnit,
+  submitWork,
+  updateCuttingEntry,
+} from './api'
 import { EMPTY_FORM, emptyCharges, emptyProcessCharges } from './constants'
 import {
   bomPerPiece,
@@ -10,7 +25,12 @@ import {
   finishedGoods,
   finishedQty,
   jobWorkPending,
+  jobWorkerTotals,
+  pieceAvailable,
+  pieceCode,
   rawMaterial,
+  rawMaterialByUnit,
+  resolveVendorRate,
   styleConsumptionForMethod,
 } from './derived'
 import type { DB, WorkForm } from './types'
@@ -656,5 +676,456 @@ describe('Garment Manufacturing ERP – All 9 Validation Scenarios', () => {
     // Fabric: 20,000; BOM: 390*2 = 780; Charges: 390*(2+10+1+2) = 5,850 => Total 26,630 / 390 = 68.28
     expect(c.total).toBe(26630)
     expect(c.perPiece).toBe(68.28)
+  })
+
+  it('Scenario 10: Job Worker / Client-wise process charges across same style without overwriting each other', () => {
+    const db = emptyDb()
+    const inw = addInward(db, {
+      grd: '2026-12-01',
+      no: 'INW-JW-1',
+      supplier: 'Cotton Mill',
+      supplierLocation: '',
+      transport: '',
+      lrNo: '',
+      billNo: 'B10',
+      billDate: '2026-12-01',
+      billAmount: 40000,
+      billUnit: 'm',
+      billQty: 1000,
+      fabrics: [{ id: 'f1', name: 'Cotton', price: 40 }],
+      pieces: [
+        { fabricId: 'f1', type: 'Roll', qty: 500 },
+        { fabricId: 'f1', type: 'Roll', qty: 500 },
+      ],
+    })
+
+    // Save vendor-specific rates in rate card (including style-scoped override)
+    saveVendorRate(db, { vendor: 'Job Worker A', chargeKey: 'stitching', rate: 65, basis: 'per_piece' })
+    saveVendorRate(db, { vendor: 'Job Worker B', chargeKey: 'stitching', rate: 56, basis: 'per_piece' })
+    saveVendorRate(db, { vendor: 'Job Worker B', chargeKey: 'stitching', rate: 60, basis: 'per_piece', style: 'SH-100' })
+    saveVendorRate(db, { vendor: 'Print Studio', chargeKey: 'printing', rate: 500, basis: 'per_design' })
+
+    expect(resolveVendorRate(db, 'Job Worker A', 'stitching', { styleId: 'FM-01', product: 'Shirt' })?.rate).toBe(65)
+    expect(resolveVendorRate(db, 'Job Worker B', 'stitching', { styleId: 'FM-01', product: 'Shirt' })?.rate).toBe(56)
+    expect(resolveVendorRate(db, 'Job Worker B', 'stitching', { styleId: 'SH-100', product: 'Shirt' })?.rate).toBe(60)
+
+    const st = saveStyle(db, {
+      styleName: 'Formal Shirt',
+      styleNo: 'FM-01',
+      styleNoRevised: '',
+      product: 'Shirt',
+      sleeves: 'Full',
+      fabric: 'Cotton',
+      pattern: 'Plain',
+      status: 'Regular',
+      bom: [{ id: 'b1', item: 'Label', qtyPerPiece: 1, unit: 'pcs', rate: 4 }],
+      charges: { ...emptyCharges(), cutting: 5, stitching: 40 },
+      processCharges: emptyProcessCharges({ ...emptyCharges(), cutting: 5, stitching: 40 }),
+    })
+
+    const baseStyle = {
+      masterId: st.id,
+      styleName: st.styleName,
+      styleId: st.styleNo,
+      product: st.product,
+      gender: 'Men',
+      model: 'Regular',
+      boxMode: '20',
+      status: st.status,
+      sleeves: st.sleeves,
+      fabric: st.fabric,
+    }
+
+    // Production 1 assigned to Job Worker A at ₹65/pc (Stitching) + Print Studio ₹500/design
+    const p1 = createProduction(db, {
+      no: 'PRD-JWA',
+      productionType: 'woven',
+      measure: 'm',
+      takes: [{ inwardId: inw.id, pieceId: inw.pieces[0].id, qty: 500 }],
+      style: baseStyle,
+      bom: st.bom,
+      charges: st.charges,
+      processCharges: structuredClone(st.processCharges),
+      units: ['cutting', 'stitching', 'printing', 'dispatch'],
+    })
+    sendToUnit(db, p1.id, 'cutting', { doneBy: 'own' })
+    receive(db, p1.id, 'cutting')
+    submitWork(db, p1.id, 'cutting', wform({ prodQty: '400', consumed: '480', scrapWastage: '20', wastage: '20', reusableLeftover: '0' }))
+    confirmStep(db, p1.id)
+
+    // Forbid mixing /kg basis on Meter production
+    expect(() =>
+      sendToUnit(db, p1.id, 'stitching', {
+        issuedQty: 400,
+        doneBy: 'jobWorker',
+        jobWorker: 'Job Worker A',
+        rate: 65,
+        rateBasis: 'per_kg',
+      }),
+    ).toThrow(/Cannot use Per KG charge/i)
+
+    sendToUnit(db, p1.id, 'stitching', {
+      issuedQty: 400,
+      doneBy: 'jobWorker',
+      jobWorker: 'Job Worker A',
+      rate: 65,
+      rateBasis: 'per_piece',
+    })
+    receive(db, p1.id, 'stitching')
+    recordReceipt(db, p1.id, 'stitching', { date: '2026-12-05', received: 400, rejected: 0 })
+    submitWork(db, p1.id, 'stitching', wform({ receivedQty: '400', prodQty: '400', rejectedQty: '0' }))
+    confirmStep(db, p1.id)
+
+    sendToUnit(db, p1.id, 'printing', {
+      issuedQty: 400,
+      doneBy: 'jobWorker',
+      jobWorker: 'Print Studio',
+      rate: 500,
+      rateBasis: 'per_design',
+    })
+
+    // Production 2 of the EXACT same style assigned to Job Worker B at ₹56/pc (Stitching)
+    const p2 = createProduction(db, {
+      no: 'PRD-JWB',
+      productionType: 'woven',
+      measure: 'm',
+      takes: [{ inwardId: inw.id, pieceId: inw.pieces[1].id, qty: 500 }],
+      style: baseStyle,
+      bom: st.bom,
+      charges: st.charges,
+      processCharges: structuredClone(st.processCharges),
+      units: ['cutting', 'stitching', 'dispatch'],
+    })
+    sendToUnit(db, p2.id, 'cutting', { doneBy: 'own' })
+    receive(db, p2.id, 'cutting')
+    submitWork(db, p2.id, 'cutting', wform({ prodQty: '400', consumed: '480', scrapWastage: '20', wastage: '20', reusableLeftover: '0' }))
+    confirmStep(db, p2.id)
+    sendToUnit(db, p2.id, 'stitching', {
+      issuedQty: 400,
+      doneBy: 'jobWorker',
+      jobWorker: 'Job Worker B',
+      rate: 56,
+      rateBasis: 'per_piece',
+    })
+
+    // Both vendor rate cards stay independent
+    expect(resolveVendorRate(db, 'Job Worker A', 'stitching', baseStyle)?.rate).toBe(65)
+    expect(resolveVendorRate(db, 'Job Worker B', 'stitching', baseStyle)?.rate).toBe(56)
+
+    // Verify independent costing (with & without wastage) for both productions
+    // P1 fabric: 500*40 = 20,000 (without wastage 20*40=800 -> 19,200); BOM = 4*400 = 1,600;
+    // P1 charges: Cutting 400*5=2,000 + Stitching 400*65=26,000 + Printing 500(per_design) = 28,500
+    // P1 total = 20,000 + 1,600 + 28,500 = 50,100 -> 125.25/pc (without wastage: 49,300 -> 123.25/pc)
+    const c1 = costBreakdown(db, p1)
+    expect(c1.byCharge.stitching.rate).toBe(65)
+    expect(c1.byCharge.stitching.vendor).toBe('Job Worker A')
+    expect(c1.chargesTotal).toBe(28500)
+    expect(c1.total).toBe(50100)
+    expect(c1.perPiece).toBe(125.25)
+    expect(c1.perPieceWithoutWastage).toBe(123.25)
+
+    // P2 fabric: 20,000; BOM = 1,600;
+    // P2 charges: Cutting 400*5=2,000 + Stitching 400*56=22,400 = 24,400
+    // P2 total = 20,000 + 1,600 + 24,400 = 46,000 -> 115.00/pc (without wastage: 45,200 -> 113.00/pc)
+    const c2 = costBreakdown(db, p2)
+    expect(c2.byCharge.stitching.rate).toBe(56)
+    expect(c2.byCharge.stitching.vendor).toBe('Job Worker B')
+    expect(c2.chargesTotal).toBe(24400)
+    expect(c2.total).toBe(46000)
+    expect(c2.perPiece).toBe(115)
+    expect(c2.perPieceWithoutWastage).toBe(113)
+
+    // Verify Job Worker Ledger totals
+    const workers = jobWorkerTotals(db, '2026-12-22')
+    const jwa = workers.find((w) => w.name === 'Job Worker A')!
+    const jwb = workers.find((w) => w.name === 'Job Worker B')!
+    const ps = workers.find((w) => w.name === 'Print Studio')!
+    expect(jwa.totalAmount).toBe(26000)
+    expect(jwb.totalAmount).toBe(22400)
+    expect(ps.totalAmount).toBe(500)
+  })
+
+  it('Scenario 11: Single Production Order supports multiple independent KG & Meter cutting entries with separate costing, aggregated costing, and targeted leftover returns', () => {
+    const db = emptyDb()
+    const inKg = addInward(db, {
+      grd: '2026-12-24',
+      no: 'INW-KG-11',
+      supplier: 'Sri Balaji Fabrics',
+      supplierLocation: '',
+      transport: '',
+      lrNo: '',
+      billNo: 'B11',
+      billDate: '2026-12-24',
+      billAmount: 20000,
+      billUnit: 'kg',
+      billQty: 100,
+      fabrics: [{ id: 'f1', name: 'ZURIC 4 way lycra', price: 200, colour: 'Biscuit' }],
+      pieces: [
+        { fabricId: 'f1', type: 'Roll', qty: 60, parcelNo: 'B1', colour: 'Biscuit' },
+        { fabricId: 'f1', type: 'Roll', qty: 40, parcelNo: 'B1', colour: 'Biscuit' },
+      ],
+    })
+    const inMtr = addInward(db, {
+      grd: '2026-12-24',
+      no: 'INW-M-11',
+      supplier: 'Surat Looms',
+      supplierLocation: '',
+      transport: '',
+      lrNo: '',
+      billNo: 'B12',
+      billDate: '2026-12-24',
+      billAmount: 10000,
+      billUnit: 'm',
+      billQty: 200,
+      fabrics: [{ id: 'f2', name: 'Rayon Print', price: 50, colour: 'Black' }],
+      pieces: [{ fabricId: 'f2', type: 'Roll', qty: 200, parcelNo: 'B2', colour: 'Black' }],
+    })
+
+    // Verify persistent roll IDs & bale grouping
+    expect(pieceCode(inKg, inKg.pieces[0])).toBe('INW-KG-11-R1')
+    expect(inKg.pieces[0].parcelNo).toBe('B1')
+
+    const stLower = saveStyle(db, {
+      styleName: 'ZURIC Lower',
+      styleNo: 'T-126',
+      styleNoRevised: '',
+      product: 'Lower',
+      sleeves: 'Full',
+      fabric: 'ZURIC 4 way lycra',
+      pattern: 'Plain',
+      status: 'Regular',
+      bom: [{ id: 'b1', item: 'Drawcord', qtyPerPiece: 1, unit: 'pcs', rate: 10 }],
+      charges: { ...emptyCharges(), cutting: 5, stitching: 30 },
+    })
+    const stShirt = saveStyle(db, {
+      styleName: 'Rayon Shirt',
+      styleNo: 'S-201',
+      styleNoRevised: '',
+      product: 'Shirt',
+      sleeves: 'Half',
+      fabric: 'Rayon Print',
+      pattern: 'Print',
+      status: 'Regular',
+      defaultMethod: 'outside',
+      bom: [{ id: 'b2', item: 'Buttons', qtyPerPiece: 1, unit: 'pcs', rate: 5 }],
+      charges: { ...emptyCharges(), cutting: 6, stitching: 45 },
+    })
+
+    // Unit separation: cannot allocate a Meter piece in a KG cutting entry
+    expect(() =>
+      createProduction(db, {
+        units: ['cutting', 'dispatch'],
+        cuttingEntries: [
+          {
+            name: 'Cut #1',
+            measure: 'kg',
+            manufacturingMethod: 'inHouse',
+            takes: [{ inwardId: inMtr.id, pieceId: inMtr.pieces[0].id, qty: 50 }],
+            style: { styleName: stLower.styleName, styleId: stLower.styleNo, product: stLower.product, gender: 'Men', model: 'Regular', boxMode: '', status: 'Regular', sleeves: 'Full', fabric: stLower.fabric, masterId: stLower.id },
+            bom: stLower.bom,
+            charges: stLower.charges,
+          },
+        ],
+      }),
+    ).toThrow(/Use Kgs pieces only or Meters pieces only/)
+
+    // Single Production Order with 2 independent cutting entries (one KG In-house, one Meter Outside)
+    const prod = createProduction(db, {
+      no: 'P-MULTI-1',
+      units: ['cutting', 'stitching', 'dispatch'],
+      cuttingEntries: [
+        {
+          name: 'Cut #1',
+          measure: 'kg',
+          manufacturingMethod: 'inHouse',
+          takes: [{ inwardId: inKg.id, pieceId: inKg.pieces[0].id, qty: 50 }],
+          style: { styleName: stLower.styleName, styleId: stLower.styleNo, product: stLower.product, gender: 'Men', model: 'Regular', boxMode: '', status: 'Regular', sleeves: 'Full', fabric: stLower.fabric, colour: 'Biscuit', masterId: stLower.id },
+          bom: stLower.bom,
+          charges: stLower.charges,
+        },
+        {
+          name: 'Cut #2',
+          measure: 'm',
+          manufacturingMethod: 'outside',
+          takes: [{ inwardId: inMtr.id, pieceId: inMtr.pieces[0].id, qty: 100 }],
+          style: { styleName: stShirt.styleName, styleId: stShirt.styleNo, product: stShirt.product, gender: 'Men', model: 'Regular', boxMode: '', status: 'Regular', sleeves: 'Half', fabric: stShirt.fabric, colour: 'Black', masterId: stShirt.id },
+          bom: stShirt.bom,
+          charges: stShirt.charges,
+        },
+      ],
+    })
+
+    // Only allocated quantities deducted from rolls
+    expect(pieceAvailable(inKg.pieces[0])).toBe(10)
+    expect(pieceAvailable(inKg.pieces[1])).toBe(40)
+    expect(pieceAvailable(inMtr.pieces[0])).toBe(100)
+    expect(prod.cuttingEntries).toHaveLength(2)
+
+    // Independent Cutting Master submissions inside one production order
+    sendToUnit(db, prod.id, 'cutting', { doneBy: 'own' })
+    receive(db, prod.id, 'cutting')
+    const [cut1, cut2] = prod.cuttingEntries!
+    submitWork(
+      db,
+      prod.id,
+      'cutting',
+      wform({ prodQty: '300', consumed: '44', scrapWastage: '2', wastage: '2', reusableLeftover: '4' }),
+      undefined,
+      {
+        [cut1.id]: wform({ prodQty: '200', consumed: '44', scrapWastage: '2', wastage: '2', reusableLeftover: '4' }),
+        [cut2.id]: wform({ prodQty: '100', consumed: '90', scrapWastage: '5', wastage: '5', reusableLeftover: '5' }),
+      },
+    )
+    confirmStep(db, prod.id)
+
+    // Cut #1 costing:
+    // Issued = 50kg, reusable = 4kg -> net 46kg * ₹200 = ₹9,200 (without wastage 2kg*200=₹400 -> ₹8,800)
+    // BOM = 200 * 10 = ₹2,000; Charges = 200 * (5 + 30) = ₹7,000
+    // Cut #1 total = 9,200 + 2,000 + 7,000 = ₹18,200 -> ₹91.00/pc (no waste: ₹17,800 -> ₹89.00/pc)
+    // Cut #2 costing:
+    // Issued = 100m, reusable = 5m -> net 95m * ₹50 = ₹4,750 (without wastage 5m*50=₹250 -> ₹4,500)
+    // BOM = 100 * 5 = ₹500; Charges = 100 * (6 + 45) = ₹5,100
+    // Cut #2 total = 4,750 + 500 + 5,100 = ₹10,350 -> ₹103.50/pc (no waste: ₹10,100 -> ₹101.00/pc)
+    // Overall Aggregated Costing:
+    // Total = 18,200 + 10,350 = ₹28,550 across 300 good pcs -> ₹95.17/pc (no waste: 27,900/300 = ₹93.00/pc)
+    const cb = costBreakdown(db, prod)
+    expect(cb.hasMixedUnits).toBe(true)
+    expect(cb.byUnit.kg.issued).toBe(50)
+    expect(cb.byUnit.m.issued).toBe(100)
+    expect(cb.byCutting).toHaveLength(2)
+    expect(cb.byCutting[0].total).toBe(18200)
+    expect(cb.byCutting[0].perPiece).toBe(91)
+    expect(cb.byCutting[0].perPieceWithoutWastage).toBe(89)
+    expect(cb.byCutting[1].total).toBe(10350)
+    expect(cb.byCutting[1].perPiece).toBe(103.5)
+    expect(cb.byCutting[1].perPieceWithoutWastage).toBe(101)
+    expect(cb.pieces).toBe(300)
+    expect(cb.total).toBe(28550)
+    expect(cb.perPiece).toBe(95.17)
+    expect(cb.perPieceWithoutWastage).toBe(93)
+
+    // Return reusable leftovers per cutting entry to exact matching unit & fabric stock
+    const retKg = returnBalance(db, prod.id, 4, 'Lump', { cuttingEntryId: cut1.id })
+    const retM = returnBalance(db, prod.id, 5, 'Roll', { cuttingEntryId: cut2.id })
+    expect(retKg).toBe(4)
+    expect(retM).toBe(5)
+
+    const rmUnits = rawMaterialByUnit(db, prod)
+    expect(rmUnits.kg.returned).toBe(4)
+    expect(rmUnits.kg.balance).toBe(0)
+    expect(rmUnits.m.returned).toBe(5)
+    expect(rmUnits.m.balance).toBe(0)
+
+    const kgStock = fabricSummaries(db).find((s) => s.fabric === 'ZURIC 4 way lycra' && s.measure === 'kg')!
+    const mStock = fabricSummaries(db).find((s) => s.fabric === 'Rayon Print' && s.measure === 'm')!
+    // KG: 100 received + 4 returned = 104, used = 50 -> 54 left
+    expect(kgStock.left).toBe(54)
+    // M: 200 received + 5 returned = 205, used = 100 -> 105 left
+    expect(mStock.left).toBe(105)
+  })
+
+  it('Scenario 12: Prevents over-allocating roll stock across cutting entries and cleanly releases stock when editing/deleting a cutting entry', () => {
+    const db = emptyDb()
+    const inw = addInward(db, {
+      grd: '2026-12-24',
+      no: 'INW-OVR',
+      supplier: 'Mill',
+      supplierLocation: '',
+      transport: '',
+      lrNo: '',
+      billNo: 'OVR1',
+      billDate: '2026-12-24',
+      billAmount: 10000,
+      billUnit: 'kg',
+      billQty: 50,
+      fabrics: [{ id: 'f1', name: 'Cotton', price: 200 }],
+      pieces: [{ fabricId: 'f1', type: 'Roll', qty: 50, parcelNo: 'P1' }],
+    })
+    const styleA = {
+      styleName: 'Tee A',
+      styleId: 'A-1',
+      product: 'T-shirt',
+      gender: 'Men',
+      model: 'Regular',
+      boxMode: '',
+      status: 'Regular',
+      sleeves: 'Half',
+      fabric: 'Cotton',
+    }
+
+    // Two cuttings attempting 30 + 25 = 55kg from a 50kg roll must fail
+    expect(() =>
+      createProduction(db, {
+        units: ['cutting', 'dispatch'],
+        cuttingEntries: [
+          {
+            name: 'Cut #1',
+            measure: 'kg',
+            takes: [{ inwardId: inw.id, pieceId: inw.pieces[0].id, qty: 30 }],
+            style: styleA,
+            bom: [],
+          },
+          {
+            name: 'Cut #2',
+            measure: 'kg',
+            takes: [{ inwardId: inw.id, pieceId: inw.pieces[0].id, qty: 25 }],
+            style: styleA,
+            bom: [],
+          },
+        ],
+      }),
+    ).toThrow(/Only 20 left/)
+
+    const prod = createProduction(db, {
+      units: ['cutting', 'dispatch'],
+      cuttingEntries: [
+        {
+          name: 'Cut #1',
+          measure: 'kg',
+          takes: [{ inwardId: inw.id, pieceId: inw.pieces[0].id, qty: 30 }],
+          style: styleA,
+          bom: [],
+        },
+      ],
+    })
+    expect(pieceAvailable(inw.pieces[0])).toBe(20)
+
+    const cut2 = addCuttingEntry(db, prod.id, {
+      name: 'Cut #2',
+      measure: 'kg',
+      takes: [{ inwardId: inw.id, pieceId: inw.pieces[0].id, qty: 15 }],
+      style: { ...styleA, styleName: 'Tee B', styleId: 'B-2' },
+      bom: [{ item: 'Tag', qtyPerPiece: 1, unit: 'pcs', rate: 3 }],
+    })
+    expect(pieceAvailable(inw.pieces[0])).toBe(5)
+
+    // Updating Cut #2 to 10kg releases 5kg back to stock
+    updateCuttingEntry(db, prod.id, cut2.id, {
+      name: 'Cut #2',
+      measure: 'kg',
+      takes: [{ inwardId: inw.id, pieceId: inw.pieces[0].id, qty: 10 }],
+      style: { ...styleA, styleName: 'Tee B', styleId: 'B-2' },
+      bom: [{ item: 'Tag', qtyPerPiece: 1, unit: 'pcs', rate: 3 }],
+    })
+    expect(pieceAvailable(inw.pieces[0])).toBe(10)
+
+    // Recording cutting directly on Cut #2 updates per-cutting costing cleanly
+    saveCuttingEntryForm(db, prod.id, cut2.id, wform({ prodQty: '50', consumed: '9', scrapWastage: '1', wastage: '1', reusableLeftover: '0' }), 'confirmed')
+    const cb = costBreakdown(db, prod)
+    expect(cb.byCutting[1].pieces).toBe(50)
+    expect(cb.byCutting[1].fabric).toBe(2000)
+    expect(cb.byCutting[1].bomTotal).toBe(150)
+
+    // Deleting an unconfirmed extra entry releases its allocated stock back
+    const cut3 = addCuttingEntry(db, prod.id, {
+      name: 'Cut #3',
+      measure: 'kg',
+      takes: [{ inwardId: inw.id, pieceId: inw.pieces[0].id, qty: 10 }],
+      style: { ...styleA, styleName: 'Tee C', styleId: 'C-3' },
+      bom: [],
+    })
+    expect(pieceAvailable(inw.pieces[0])).toBe(0)
+    deleteCuttingEntry(db, prod.id, cut3.id)
+    expect(pieceAvailable(inw.pieces[0])).toBe(10)
   })
 })

@@ -1,6 +1,6 @@
 import { useParams, useSearchParams } from 'react-router'
 import { PRINT_CELL, PrintShell } from '../../components/PrintShell'
-import { CHARGE_ROWS, productionTypeInfo, unitInfo } from '../../data/constants'
+import { productionTypeInfo, unitInfo } from '../../data/constants'
 import {
   bomRowAmount,
   costBreakdown,
@@ -110,7 +110,7 @@ export function ProductionSheetPrint() {
   const cost = costBreakdown(db, p)
   const pt = productionTypeInfo(productionTypeOf(p)).label
   const u = p.measure === 'kg' ? 'kg' : 'm'
-  const activeCharges = CHARGE_ROWS.filter(({ key }) => (p.charges?.[key] ?? 0) > 0)
+  const activeCharges = cost.chargeItems.filter((it) => it.enabled && it.rate > 0)
 
   return (
     <PrintShell
@@ -325,10 +325,10 @@ export function ProductionSheetPrint() {
                 </tr>
               </thead>
               <tbody>
-                {activeCharges.map(({ key, label }) => (
-                  <tr key={key}>
-                    <td className={PRINT_CELL}>{label}</td>
-                    <td className={`${PRINT_CELL} text-right font-semibold`}>{money(p.charges[key])}</td>
+                {activeCharges.map((it) => (
+                  <tr key={it.key}>
+                    <td className={PRINT_CELL}>{it.label}</td>
+                    <td className={`${PRINT_CELL} text-right font-semibold`}>{money(it.perPiece > 0 ? it.perPiece : it.rate)}</td>
                   </tr>
                 ))}
               </tbody>

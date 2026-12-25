@@ -3,10 +3,11 @@ import { Link, useNavigate } from 'react-router'
 import { JobWorkerTag } from '../../components/Controls'
 import { ProductionTypeTag, StatusBadge } from '../../components/shared'
 import { ActionBar, Button, DataList, EmptyState, PageTitle, Segmented, UnitTag } from '../../components/ui'
-import { costBreakdown, currentIssueNo, currentStep, productionTypeOf } from '../../data/derived'
+import { costBreakdown, currentIssueNo, currentStep, cuttingEntriesOf, productionTypeOf } from '../../data/derived'
 import { fmtDate, money } from '../../data/format'
 import { useData } from '../../data/store'
 import type { Production, ProductionType } from '../../data/types'
+import { Badge } from '../../components/ui'
 
 const nowAt = (p: Production) =>
   p.current ? (
@@ -87,12 +88,16 @@ export default function ProductionList() {
           columns={[
             {
               label: 'Production No',
-              cell: (p) => (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-semibold text-slate-900">{p.no}</span>
-                  <ProductionTypeTag p={p} />
-                </div>
-              ),
+              cell: (p) => {
+                const cnt = cuttingEntriesOf(p).length
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-slate-900">{p.no}</span>
+                    <ProductionTypeTag p={p} />
+                    {cnt > 1 && <Badge tone="indigo">{cnt} cuts</Badge>}
+                  </div>
+                )
+              },
             },
             {
               label: 'Style',

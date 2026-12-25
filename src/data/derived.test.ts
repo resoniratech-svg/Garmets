@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { emptyCharges, EMPTY_FORM, productionTypeInfo } from './constants'
+import { emptyCharges, EMPTY_FORM, productionTypeInfo, WORK_FIELDS } from './constants'
 import {
   autoTake,
   bomPerPiece,
+  calcCuttingColourSummary,
+  calcCuttingFromRaw,
+  calcOnePieceAvg,
   canReturnBalance,
   chargesPerPiece,
   costBreakdown,
@@ -11,22 +14,31 @@ import {
   defaultIssuedQty,
   fabricBalance,
   fabricConsumed,
+  fabricSummaries,
   finalPieces,
   finishedGoods,
   finishedQty,
   gridTotal,
+  inwardCheck,
   inwardFabricTotals,
   jobWorkerTotals,
   jobWorkPending,
   NOT_SPLIT,
+  parseLaySizeRatios,
+  parseLaySizes,
   pieceAvailable,
+  pieceUnit,
   productionTypeOf,
   rawMaterial,
   sortSizes,
   styleCategory,
   styleCategoryGroups,
+  summarizeColourCuttings,
+  summarizeCuttingBatches,
 } from './derived'
 import { seedStyles } from './styles'
+import { buildFullAvailableDemo, buildPermanentFourColourInward, PERMANENT_4COL_INWARD_ID } from './demo'
+import { reopenSubmittedWork, returnBalance, saveColourImage, submitWork } from './api'
 import { migrate } from './store'
 import type { DB, Inward, Piece, Production, Step, StepStatus, UnitId, WorkForm } from './types'
 
@@ -162,8 +174,8 @@ describe('inwardFabricTotals', () => {
     expect(res.lumps).toBe(2)
     expect(res.rolls).toBe(1)
     expect(res.byFabric).toEqual([
-      { fabricId: 'fa', name: 'Dot Net', price: 180, lumps: 1, rolls: 1, pieces: 2, qty: 100, value: 18000 },
-      { fabricId: 'fb', name: 'Mario Rib', price: 210, lumps: 1, rolls: 0, pieces: 1, qty: 100, value: 21000 },
+      { fabricId: 'fa', name: 'Dot Net', price: 180, lumps: 1, rolls: 1, pieces: 2, qty: 100, qtyKg: 100, qtyM: 0, value: 18000 },
+      { fabricId: 'fb', name: 'Mario Rib', price: 210, lumps: 1, rolls: 0, pieces: 1, qty: 100, qtyKg: 100, qtyM: 0, value: 21000 },
     ])
   })
 })
@@ -401,7 +413,7 @@ describe('v5 → v6 data migration', () => {
 })
 
 describe('Product Master categories', () => {
-  it('classifies products into SHIRTS, T-SHIRTS, LOWERS, SHORTS, and BOXERS', () => {
+  it('classifies products into SHIRTS, T-SHIRTS, LOWERS, and SHORTS without BOXERS', () => {
     expect(styleCategory('Shirt')).toBe('SHIRTS')
     expect(styleCategory('Round Neck Tshirt')).toBe('T-SHIRTS')
     expect(styleCategory('T-shirt')).toBe('T-SHIRTS')
@@ -409,18 +421,19 @@ describe('Product Master categories', () => {
     expect(styleCategory('Cargo Lower')).toBe('LOWERS')
     expect(styleCategory('Long Short')).toBe('SHORTS')
     expect(styleCategory('Cargo Shorts')).toBe('SHORTS')
-    expect(styleCategory('Boxers')).toBe('BOXERS')
-    expect(styleCategory('Boxer Shorts')).toBe('BOXERS')
   })
 
-  it('groups seeded styles into the 5 categories in order', () => {
+  it('groups styles into the 4 categories in order and starts empty when no styles exist', () => {
+    const emptyGroups = styleCategoryGroups([])
+    expect(emptyGroups.map((g) => g.category)).toEqual(['SHIRTS', 'T-SHIRTS', 'LOWERS', 'SHORTS'])
+    expect(emptyGroups.every((g) => g.total === 0)).toBe(true)
+
     const groups = styleCategoryGroups(seedStyles('2026-01-01T00:00:00.000Z'))
-    expect(groups.map((g) => g.category)).toEqual(['SHIRTS', 'T-SHIRTS', 'LOWERS', 'SHORTS', 'BOXERS'])
+    expect(groups.map((g) => g.category)).toEqual(['SHIRTS', 'T-SHIRTS', 'LOWERS', 'SHORTS'])
     expect(groups.find((g) => g.category === 'SHIRTS')?.total).toBe(1)
     expect(groups.find((g) => g.category === 'T-SHIRTS')?.total).toBe(21)
     expect(groups.find((g) => g.category === 'LOWERS')?.total).toBe(1)
     expect(groups.find((g) => g.category === 'SHORTS')?.total).toBe(1)
-    expect(groups.find((g) => g.category === 'BOXERS')?.total).toBe(0)
   })
 })
 
@@ -440,5 +453,603 @@ describe('Woven and Knitted (Sports) production types', () => {
     expect(knitted.defaultMeasure).toBe('kg')
     expect(woven.defaultUnits).toEqual(['cutting', 'stitching', 'washing', 'checking', 'steam', 'packing', 'dispatch'])
     expect(knitted.defaultUnits).toEqual(['cutting', 'printing', 'stitching', 'checking', 'packing', 'dispatch'])
+  })
+})
+
+describe('Cutting lay-size, 1-piece avg, and non-wastage balance calculation', () => {
+  it('counts sizes automatically for M, L, XL (3) and L,M,XL,2Xl,3Xl (5) and computes one-piece avg', () => {
+    expect(parseLaySizes('M, L, XL')).toEqual(['M', 'L', 'XL'])
+    expect(parseLaySizes('L,M,XL,2Xl,3Xl')).toEqual(['L', 'M', 'XL', '2Xl', '3Xl'])
+    expect(calcOnePieceAvg(1.05, 3)).toBe(0.35)
+    expect(calcOnePieceAvg(1.75, 5)).toBe(0.35)
+  })
+
+  it('computes 72 pieces and 0.3 kg (300 g) balance instead of wastage from 25.500 kg at 0.350 kg/pc', () => {
+    const res = calcCuttingFromRaw(25.5, 0.35, 0)
+    expect(res.pieces).toBe(72)
+    expect(res.garmentConsumed).toBe(25.2)
+    expect(res.remainderBalance).toBe(0.3)
+
+    // With multi-lump production (25.5, 22, 25, 21.4, 20.5 = 114.4 kg)
+    const lumpsInw: Inward = {
+      ...inward(),
+      id: 'in_lumps',
+      pieces: [
+        { id: 'l1', sno: 1, fabricId: 'f1', type: 'Lump', qty: 25.5, usedQty: 25.5, rate: 180 },
+        { id: 'l2', sno: 2, fabricId: 'f1', type: 'Lump', qty: 22, usedQty: 22, rate: 180 },
+        { id: 'l3', sno: 3, fabricId: 'f1', type: 'Lump', qty: 25, usedQty: 25, rate: 180 },
+        { id: 'l4', sno: 4, fabricId: 'f1', type: 'Lump', qty: 21.4, usedQty: 21.4, rate: 180 },
+        { id: 'l5', sno: 5, fabricId: 'f1', type: 'Lump', qty: 20.5, usedQty: 20.5, rate: 180 },
+      ],
+    }
+    const p = production(
+      [
+        step('cutting', 'confirmed', {
+          confirmedAt: '2026-12-22T12:00',
+          form: form({
+            laySize: 'M, L, XL',
+            layAvg: '1.05',
+            layQty: '3',
+            onePiece: '0.35',
+            prodQty: '72',
+            consumed: '25.2',
+            reusableLeftover: '0.3',
+            wastage: '0',
+            scrapWastage: '0',
+          }),
+        }),
+      ],
+      {
+        takes: [
+          { pieceId: 'l1', inwardId: 'in_lumps', qty: 25.5, rate: 180 },
+          { pieceId: 'l2', inwardId: 'in_lumps', qty: 22, rate: 180 },
+          { pieceId: 'l3', inwardId: 'in_lumps', qty: 25, rate: 180 },
+          { pieceId: 'l4', inwardId: 'in_lumps', qty: 21.4, rate: 180 },
+          { pieceId: 'l5', inwardId: 'in_lumps', qty: 20.5, rate: 180 },
+        ],
+      },
+    )
+    const rm = rawMaterial(db(p, [lumpsInw]), p)
+    expect(rm.issued).toBe(114.4)
+    expect(rm.consumed).toBe(25.2)
+    expect(rm.wastage).toBe(0)
+    expect(rm.reusableLeftover).toBe(0.3)
+    expect(rm.balance).toBe(89.2)
+    expect(rm.avgConsumptionPerPiece).toBe(0.35)
+  })
+
+  it('aggregates multiple cutting sections (25.5 -> 0.30 leftover, 21 -> 0, 20 -> 0.05 leftover)', () => {
+    const c1 = calcCuttingFromRaw(25.5, 0.35, 0)
+    const c2 = calcCuttingFromRaw(21, 0.35, 0)
+    const c3 = calcCuttingFromRaw(20, 0.35, 0)
+    const sum = summarizeCuttingBatches([
+      { id: 'b1', batchNo: 'Cut #1', sizes: 'M, L, XL', rawQty: 25.5, onePiece: 0.35, pieces: c1.pieces, consumed: c1.garmentConsumed, scrapWastage: 0, reusableLeftover: c1.remainderBalance },
+      { id: 'b2', batchNo: 'Cut #2', sizes: 'M, L, XL', rawQty: 21, onePiece: 0.35, pieces: c2.pieces, consumed: c2.garmentConsumed, scrapWastage: 0, reusableLeftover: c2.remainderBalance },
+      { id: 'b3', batchNo: 'Cut #3', sizes: 'M, L, XL', rawQty: 20, onePiece: 0.35, pieces: c3.pieces, consumed: c3.garmentConsumed, scrapWastage: 0, reusableLeftover: c3.remainderBalance },
+    ])
+    expect(sum.pieces).toBe(189)
+    expect(sum.rawQty).toBe(66.5)
+    expect(sum.consumed).toBe(66.15)
+    expect(sum.reusableLeftover).toBe(0.35)
+    expect(sum.scrapWastage).toBe(0)
+    expect(sum.avgPerPiece).toBe(0.35)
+  })
+
+  it('returns multiple individual leftover pieces (320g, 301g, 303g, 223g) with batch traceability for owner action', () => {
+    const p = production([
+      step('cutting', 'confirmed', {
+        confirmedAt: '2026-12-22T12:00',
+        form: form({
+          laySize: 'M, L, XL',
+          prodQty: '1000',
+          consumed: '508.853',
+          reusableLeftover: '1.147',
+          wastage: '0',
+          scrapWastage: '0',
+        }),
+      }),
+    ])
+    const store = db(p)
+    const retTotal = returnBalance(store, p.id, [
+      { qty: 0.32, label: 'Cut #1 leftover', batchId: 'b1' },
+      { qty: 0.301, label: 'Cut #2 leftover', batchId: 'b2' },
+      { qty: 0.303, label: 'Cut #3 leftover', batchId: 'b3' },
+      { qty: 0.223, label: 'Cut #4 leftover', batchId: 'b4' },
+    ])
+    expect(retTotal).toBe(1.147)
+    const retInw = store.inwards[0]
+    expect(retInw.kind).toBe('balanceReturn')
+    expect(retInw.pieces.map((pc) => pc.qty)).toEqual([0.32, 0.301, 0.303, 0.223])
+    expect(retInw.pieces.map((pc) => pc.remarks)).toEqual(['Cut #1 leftover', 'Cut #2 leftover', 'Cut #3 leftover', 'Cut #4 leftover'])
+    expect(p.balanceReturns.map((br) => br.batchId)).toEqual(['b1', 'b2', 'b3', 'b4'])
+  })
+})
+
+describe('Colour-wise roll grouping, mixed KG/MTR separation & Lay Qty removal', () => {
+  it('removes layQty field from WORK_FIELDS', () => {
+    expect(WORK_FIELDS.some((f) => f.key === 'layQty')).toBe(false)
+  })
+
+  it('keeps KG and Meters strictly separate within one inward and one colour', () => {
+    const mixedInw: Inward = {
+      id: 'inw_mix',
+      no: 'KNR99/26-27',
+      date: '2026-12-22',
+      grd: '2026-12-22',
+      supplier: 'Test Mill',
+      billNo: 'B99',
+      billDate: '2026-12-22',
+      billAmount: 30000,
+      billUnit: 'kg',
+      billQty: 128,
+      fabrics: [{ id: 'fab_1', name: 'ZURIC 4 way lycra', price: 245, colour: 'Black', gsm: '220', width: '58' }],
+      pieces: [
+        { id: 'r1', fabricId: 'fab_1', sno: 1, type: 'Roll', qty: 26, usedQty: 0, rate: 245, unit: 'kg', colour: 'Black' },
+        { id: 'r2', fabricId: 'fab_1', sno: 2, type: 'Roll', qty: 25.2, usedQty: 0, rate: 245, unit: 'kg', colour: 'Black' },
+        { id: 'r3', fabricId: 'fab_1', sno: 3, type: 'Roll', qty: 45.5, usedQty: 0, rate: 245, unit: 'm', colour: 'Black' },
+        { id: 'r4', fabricId: 'fab_1', sno: 4, type: 'Roll', qty: 25.02, usedQty: 0, rate: 245, unit: 'kg', colour: 'Biscuit' },
+      ],
+      createdAt: '2026-12-22T10:00',
+    }
+
+    expect(pieceUnit(mixedInw, mixedInw.pieces[0])).toBe('kg')
+    expect(pieceUnit(mixedInw, mixedInw.pieces[2])).toBe('m')
+
+    const summary = inwardFabricTotals(mixedInw)
+    expect(summary.totalKg).toBe(76.22)
+    expect(summary.totalM).toBe(45.5)
+    expect(summary.byFabric[0].qtyKg).toBe(76.22)
+    expect(summary.byFabric[0].qtyM).toBe(45.5)
+    expect(inwardCheck(mixedInw)).toEqual({ kind: 'short', diff: 51.78, total: 76.22 })
+
+    const stock = fabricSummaries({
+      version: 6,
+      inwards: [mixedInw],
+      styles: [],
+      materials: [],
+      productions: [],
+      colourImages: {},
+      nextInward: 2,
+      nextProduction: 1,
+      nextIssue: 1,
+    })
+    expect(stock).toHaveLength(2)
+    expect(stock.find((s) => s.measure === 'kg')?.left).toBe(76.22)
+    expect(stock.find((s) => s.measure === 'm')?.left).toBe(45.5)
+  })
+
+  it('persists reusable colour images in db.colourImages keyed case-insensitively', () => {
+    const store: DB = {
+      version: 6,
+      inwards: [],
+      styles: [],
+      materials: [],
+      productions: [],
+      colourImages: {},
+      nextInward: 1,
+      nextProduction: 1,
+      nextIssue: 1,
+    }
+    saveColourImage(store, 'Navy Blue', 'data:image/png;base64,abc')
+    expect(store.colourImages?.['navy blue']).toBe('data:image/png;base64,abc')
+    saveColourImage(store, 'Navy Blue', '')
+    expect(store.colourImages?.['navy blue']).toBeUndefined()
+  })
+})
+
+describe('Colour-wise Cutting Master calculations', () => {
+  it('parses marker size ratios cleanly and keeps cuttingSizes free of ratio counts', () => {
+    expect(parseLaySizeRatios('M/3, L/3, XL/3, 2XL/3')).toEqual([
+      { size: 'M', perLay: 3 },
+      { size: 'L', perLay: 3 },
+      { size: 'XL', perLay: 3 },
+      { size: '2XL', perLay: 3 },
+    ])
+    expect(parseLaySizes('M/3, L/3, XL/3, 2XL/3')).toEqual(['M', 'L', 'XL', '2XL'])
+
+    const p: Production = {
+      id: 'p_ratio',
+      no: 'P-99',
+      miId: 'MI99',
+      createdAt: '2026-12-20T10:00',
+      measure: 'kg',
+      takes: [],
+      style: {
+        styleName: 'Test',
+        styleId: 'T-1',
+        product: 'T-Shirt',
+        gender: 'Men',
+        model: 'Regular',
+        boxMode: '',
+        status: 'Regular',
+        sleeves: 'Half',
+        fabric: 'Lycra',
+      },
+      bom: [],
+      steps: [
+        step('cutting', 'submitted', {
+          form: form({
+            colourCuttings: [
+              {
+                id: 'c1',
+                colour: 'Biscuit',
+                rolls: [{ id: 'r1', weightKg: 127.62, layQty: 39 }],
+                laySize: 'M/3, L/3, XL/3, 2XL/3',
+                layAvgKg: '3.20',
+              },
+            ],
+          }),
+        }),
+      ],
+      current: 'cutting',
+      orderQty: 0,
+      fabricPerPiece: 0,
+      charges: emptyCharges(),
+      balanceReturns: [],
+    }
+    expect(cuttingSizes(p)).toEqual(['M', 'L', 'XL', '2XL'])
+  })
+
+  it('matches the exact Biscuit validation example', () => {
+    const biscuit = calcCuttingColourSummary({
+      id: 'biscuit',
+      colour: 'Biscuit',
+      rolls: [
+        { id: 'r1', weightKg: 25.02, layQty: 6 },
+        { id: 'r2', weightKg: 25.6, layQty: 8 },
+        { id: 'r3', weightKg: 25.4, layQty: 8 },
+        { id: 'r4', weightKg: 25.4, layQty: 8 },
+        { id: 'r5', weightKg: 26.2, layQty: 9 },
+      ],
+      laySize: 'M/3, L/3, XL/3, 2XL/3',
+      layAvgKg: '3.20',
+      balanceDisposition: 'balance',
+    })
+
+    expect(biscuit.totalFabricWeight).toBe(127.62)
+    expect(biscuit.layQty).toBe(39)
+    expect(biscuit.piecesPerLay).toBe(12)
+    expect(biscuit.sizeBreakdown).toEqual([
+      { size: 'M', perLay: 3, totalLays: 39, prodQty: 117 },
+      { size: 'L', perLay: 3, totalLays: 39, prodQty: 117 },
+      { size: 'XL', perLay: 3, totalLays: 39, prodQty: 117 },
+      { size: '2XL', perLay: 3, totalLays: 39, prodQty: 117 },
+    ])
+    expect(biscuit.prodQty).toBe(468)
+    expect(biscuit.consumedQty).toBe(124.8)
+    expect(biscuit.onePieceAvgGrams).toBe(266.67)
+    expect(biscuit.balanceOrWastage).toBe(2.82)
+    expect(biscuit.reusableBalance).toBe(2.82)
+    expect(biscuit.scrapWastage).toBe(0)
+    expect(biscuit.exceedsFabric).toBe(false)
+  })
+
+  it('keeps unconfigured colours separate, computes combined overall avg from totals, and flags overdrawn consumed qty', () => {
+    const partial = summarizeColourCuttings([
+      {
+        id: 'biscuit',
+        colour: 'Biscuit',
+        rolls: [
+          { id: 'r1', weightKg: 25.02, layQty: 6 },
+          { id: 'r2', weightKg: 25.6, layQty: 8 },
+          { id: 'r3', weightKg: 25.4, layQty: 8 },
+          { id: 'r4', weightKg: 25.4, layQty: 8 },
+          { id: 'r5', weightKg: 26.2, layQty: 9 },
+        ],
+        laySize: 'M/3, L/3, XL/3, 2XL/3',
+        layAvgKg: '3.20',
+      },
+      {
+        id: 'black',
+        colour: 'Black',
+        rolls: [
+          { id: 'b1', weightKg: 26.0, layQty: 8 },
+          { id: 'b2', weightKg: 25.2, layQty: 8 },
+          { id: 'b3', weightKg: 26.2, layQty: 8 },
+          { id: 'b4', weightKg: 25.5, layQty: 9 },
+          { id: 'b5', weightKg: 25.4, layQty: 9 },
+        ],
+        laySize: 'M/3, L/3, XL/3, 2XL/3',
+        layAvgKg: '',
+      },
+    ])
+
+    expect(partial.perColour[1].totalFabricWeight).toBe(128.3)
+    expect(partial.perColour[1].layQty).toBe(42)
+    expect(partial.perColour[1].prodQty).toBe(504)
+    expect(partial.perColour[1].hasLayAvg).toBe(false)
+    expect(partial.perColour[1].consumedQty).toBe(0)
+
+    const four = summarizeColourCuttings([
+      {
+        id: 'biscuit',
+        colour: 'Biscuit',
+        rolls: [{ id: 'b', weightKg: 127.62, layQty: 39 }],
+        laySize: 'M/3, L/3, XL/3, 2XL/3',
+        layAvgKg: '3.20',
+      },
+      {
+        id: 'black',
+        colour: 'Black',
+        rolls: [{ id: 'k', weightKg: 128.3, layQty: 42 }],
+        laySize: 'M/3, L/3, XL/3, 2XL/3',
+        layAvgKg: '3.00',
+      },
+      {
+        id: 'airforce',
+        colour: 'Airforce',
+        rolls: [{ id: 'a', weightKg: 128.0, layQty: 41 }],
+        laySize: 'M/3, L/3, XL/3, 2XL/3',
+        layAvgKg: '3.10',
+      },
+      {
+        id: 'mehendi',
+        colour: 'Mehendi',
+        rolls: [{ id: 'm', weightKg: 213.5, layQty: 64 }],
+        laySize: 'M/3, L/3, XL/3, 2XL/3',
+        layAvgKg: '3.30',
+      },
+    ])
+
+    // Total Fabric = 597.42, Total Lays = 186, Total Pieces = 2232, Total Consumed = 124.8 + 126 + 127.1 + 211.2 = 589.1
+    expect(four.totalFabricWeight).toBe(597.42)
+    expect(four.totalLayQty).toBe(186)
+    expect(four.totalProdQty).toBe(2232)
+    expect(four.totalConsumedQty).toBe(589.1)
+    expect(four.totalBalanceWastage).toBe(8.32)
+    // Overall avg = 589.1 / 2232 * 1000 = 263.93 g (weighted by prodQty, not arithmetic mean of colour avgs)
+    expect(four.overallOnePieceGrams).toBe(263.93)
+    expect(four.anyExceedsFabric).toBe(false)
+
+    const overdrawn = calcCuttingColourSummary({
+      id: 'over',
+      colour: 'Black',
+      rolls: [{ id: 'o1', weightKg: 50, layQty: 20 }],
+      laySize: 'M/3, L/3, XL/3, 2XL/3',
+      layAvgKg: '3.00',
+    })
+    expect(overdrawn.consumedQty).toBe(60)
+    expect(overdrawn.exceedsFabric).toBe(true)
+    expect(overdrawn.rawBalanceDiff).toBe(-10)
+    expect(overdrawn.balanceOrWastage).toBe(0)
+  })
+
+  it('persists and reopens colourCuttings on submitWork -> reopenSubmittedWork without data loss', () => {
+    const store: DB = {
+      version: 6,
+      inwards: [],
+      styles: [],
+      materials: [],
+      productions: [
+        {
+          id: 'p_cut',
+          no: 'P-100',
+          miId: 'MI100',
+          createdAt: '2026-12-20T10:00',
+          measure: 'kg',
+          takes: [],
+          style: {
+            styleName: 'Test',
+            styleId: 'T-1',
+            product: 'T-Shirt',
+            gender: 'Men',
+            model: 'Regular',
+            boxMode: '',
+            status: 'Regular',
+            sleeves: 'Half',
+            fabric: 'Lycra',
+          },
+          bom: [],
+          steps: [step('cutting', 'received')],
+          current: 'cutting',
+          orderQty: 0,
+          fabricPerPiece: 0,
+          charges: emptyCharges(),
+          balanceReturns: [],
+        },
+      ],
+      colourImages: {},
+      nextInward: 1,
+      nextProduction: 2,
+      nextIssue: 2,
+    }
+    const entries = [
+      {
+        id: 'b1',
+        colour: 'Biscuit',
+        rolls: [{ id: 'r1', weightKg: 127.62, layQty: 39 }],
+        laySize: 'M/3, L/3, XL/3, 2XL/3',
+        layAvgKg: '3.20',
+      },
+    ]
+    submitWork(store, 'p_cut', 'cutting', form({ prodQty: '468', consumed: '124.8', colourCuttings: entries }))
+    expect(store.productions[0].steps[0].status).toBe('submitted')
+    reopenSubmittedWork(store, 'p_cut', 'cutting')
+    expect(store.productions[0].steps[0].status).toBe('received')
+    expect(store.productions[0].steps[0].form?.colourCuttings).toEqual(entries)
+  })
+
+  it('supports 7-field row-based entries (Biscuit exact values, blank other colours, and multi-row per colour)', () => {
+    const biscuitRow = calcCuttingColourSummary({
+      id: 'biscuit_7',
+      colour: 'Biscuit',
+      totalFabricWeightKg: 127.62,
+      rows: [{ id: 'r1', laySize: 'M/3, L/3, XL/3, 2XL/3', layAvgKg: '3.20', layQty: '39' }],
+      rolls: [],
+      laySize: 'M/3, L/3, XL/3, 2XL/3',
+      layAvgKg: '3.20',
+      layQtyOverride: '39',
+    })
+    expect(biscuitRow.rows).toHaveLength(1)
+    expect(biscuitRow.rows[0].onePieceAvgGrams).toBe(266.67)
+    expect(biscuitRow.rows[0].prodQty).toBe(468)
+    expect(biscuitRow.rows[0].consumedQty).toBe(124.8)
+    expect(biscuitRow.rows[0].wastageKg).toBe(2.82)
+
+    const blackBlank = calcCuttingColourSummary({
+      id: 'black_blank',
+      colour: 'Black',
+      totalFabricWeightKg: 128.3,
+      rows: [{ id: 'r1', laySize: '', layAvgKg: '', layQty: '' }],
+      rolls: [],
+      laySize: '',
+      layAvgKg: '',
+    })
+    expect(blackBlank.prodQty).toBe(0)
+    expect(blackBlank.consumedQty).toBe(0)
+    expect(blackBlank.balanceOrWastage).toBe(0)
+
+    const multiRow = calcCuttingColourSummary({
+      id: 'multi',
+      colour: 'Biscuit',
+      totalFabricWeightKg: 127.62,
+      rows: [
+        { id: 'r1', laySize: 'M/3, L/3, XL/3, 2XL/3', layAvgKg: '3.20', layQty: '20' },
+        { id: 'r2', laySize: 'M/3, L/3, XL/3, 2XL/3', layAvgKg: '3.20', layQty: '19' },
+      ],
+      rolls: [],
+      laySize: 'M/3, L/3, XL/3, 2XL/3',
+      layAvgKg: '3.20',
+    })
+    expect(multiRow.layQty).toBe(39)
+    expect(multiRow.prodQty).toBe(468)
+    expect(multiRow.consumedQty).toBe(124.8)
+    expect(multiRow.onePieceAvgGrams).toBe(266.67)
+    expect(multiRow.balanceOrWastage).toBe(2.82)
+
+    const perRollBiscuit = calcCuttingColourSummary({
+      id: 'biscuit_rolls',
+      colour: 'Biscuit',
+      rows: [
+        { id: 'r1', weightKg: 25.02, pieceType: 'Roll', laySize: 'M/3, L/3, XL/3, 2XL/3', layAvgKg: '3.20', layQty: '6' },
+        { id: 'r2', weightKg: 25.6, pieceType: 'Roll', laySize: 'M/3, L/3, XL/3, 2XL/3', layAvgKg: '3.20', layQty: '8' },
+        { id: 'r3', weightKg: 25.4, pieceType: 'Roll', laySize: 'M/3, L/3, XL/3, 2XL/3', layAvgKg: '3.20', layQty: '8' },
+        { id: 'r4', weightKg: 25.4, pieceType: 'Roll', laySize: 'M/3, L/3, XL/3, 2XL/3', layAvgKg: '3.20', layQty: '8' },
+        { id: 'r5', weightKg: 26.2, pieceType: 'Roll', laySize: 'M/3, L/3, XL/3, 2XL/3', layAvgKg: '3.20', layQty: '9' },
+      ],
+      rolls: [],
+      laySize: 'M/3, L/3, XL/3, 2XL/3',
+      layAvgKg: '3.20',
+    })
+    expect(perRollBiscuit.totalFabricWeight).toBe(127.62)
+    expect(perRollBiscuit.layQty).toBe(39)
+    expect(perRollBiscuit.prodQty).toBe(468)
+    expect(perRollBiscuit.consumedQty).toBe(124.8)
+    expect(perRollBiscuit.onePieceAvgGrams).toBe(266.67)
+    expect(perRollBiscuit.balanceOrWastage).toBe(2.82)
+    expect(perRollBiscuit.exceedsFabric).toBe(false)
+    expect(perRollBiscuit.rows[0].wastageKg).toBe(5.82)
+    expect(perRollBiscuit.rows[1].wastageKg).toBe(0)
+    expect(perRollBiscuit.rows[2].wastageKg).toBe(-0.2)
+  })
+
+  it('builds permanent 23-roll 4-colour inward seed and resets all inwards to 100% available stock', () => {
+    const perm = buildPermanentFourColourInward()
+    expect(perm.id).toBe(PERMANENT_4COL_INWARD_ID)
+    expect(perm.pieces).toHaveLength(23)
+    expect(perm.billQty).toBe(596.92)
+    expect(perm.pieces.filter((p) => p.colour === 'Biscuit').map((p) => [p.qty, p.layQty])).toEqual([
+      [25.02, 6],
+      [25.6, 8],
+      [25.4, 8],
+      [25.4, 8],
+      [26.2, 9],
+    ])
+    expect(perm.pieces.filter((p) => p.colour === 'Airforce')[0]).toMatchObject({ qty: 26.4, layQty: 8 })
+    expect(perm.pieces.every((p) => p.usedQty === 0)).toBe(true)
+
+    const full = buildFullAvailableDemo()
+    expect(full.productions).toEqual([])
+    expect(full.inwards.some((i) => i.id === PERMANENT_4COL_INWARD_ID)).toBe(true)
+    expect(full.inwards.every((i) => i.pieces.every((p) => p.usedQty === 0))).toBe(true)
+  })
+
+  it('produces distinct with-wastage vs without-wastage costs when colour cutting remainder is recorded as wastage', () => {
+    const inw: Inward = {
+      id: 'in_cost',
+      no: 'KNR-C/26-27',
+      grd: '2026-12-20',
+      date: '2026-12-20',
+      supplier: 'Sri Balaji Fabrics',
+      billNo: 'B1',
+      billDate: '2026-12-20',
+      billUnit: 'kg',
+      billQty: 127.62,
+      billAmount: 31266.9,
+      fabrics: [{ id: 'f1', name: 'ZURIC 4 way lycra', price: 245 }],
+      pieces: [{ id: 'p1', sno: 1, fabricId: 'f1', type: 'Roll', qty: 127.62, usedQty: 127.62, rate: 245, colour: 'Biscuit' }],
+      createdAt: '2026-12-20T10:00',
+      fabric: 'ZURIC 4 way lycra',
+      measure: 'kg',
+      rate: 245,
+    }
+    const colourSummary = calcCuttingColourSummary({
+      id: 'c_bis',
+      colour: 'Biscuit',
+      rows: [{ id: 'r1', weightKg: 127.62, laySize: 'M/3, L/3, XL/3, 2XL/3', layAvgKg: '3.20', layQty: '39' }],
+      rolls: [],
+      laySize: 'M/3, L/3, XL/3, 2XL/3',
+      layAvgKg: '3.20',
+      balanceDisposition: 'wastage',
+    })
+    const prod: Production = {
+      id: 'p_bis',
+      no: 'P-14',
+      miId: 'MI212',
+      createdAt: '2026-12-20T10:00',
+      measure: 'kg',
+      takes: [{ pieceId: 'p1', inwardId: 'in_cost', qty: 127.62, rate: 245 }],
+      style: {
+        styleName: 'Test',
+        styleId: 'T-1',
+        product: 'T-Shirt',
+        gender: 'Men',
+        model: 'Regular',
+        boxMode: '',
+        status: 'Regular',
+        sleeves: 'Half',
+        fabric: 'ZURIC 4 way lycra',
+      },
+      bom: [{ id: 'b1', item: 'Thread', qtyPerPiece: 1, unit: 'pcs', rate: 8 }],
+      steps: [
+        step('cutting', 'submitted', {
+          submittedAt: '2026-12-20T11:00',
+          form: form({
+            laySize: 'M/3, L/3, XL/3, 2XL/3',
+            prodQty: String(colourSummary.prodQty),
+            consumed: String(colourSummary.consumedQty),
+            reusableLeftover: String(colourSummary.reusableBalance),
+            scrapWastage: String(colourSummary.scrapWastage),
+            wastage: String(colourSummary.scrapWastage),
+          }),
+        }),
+      ],
+      current: 'cutting',
+      orderQty: 0,
+      fabricPerPiece: 0,
+      charges: { ...emptyCharges(), cutting: 10, stitching: 20 },
+      balanceReturns: [],
+    }
+    const dbMock: DB = {
+      version: 6,
+      inwards: [inw],
+      styles: [],
+      materials: [],
+      productions: [prod],
+      colourImages: {},
+      nextInward: 2,
+      nextProduction: 2,
+      nextIssue: 2,
+    }
+
+    const cb = costBreakdown(dbMock, prod)
+    expect(cb.pieces).toBe(468)
+    expect(cb.wastage).toBe(2.82)
+    expect(cb.reusableLeftover).toBe(0)
+    expect(cb.fabric).toBe(31266.9)
+    expect(cb.fabricWithoutWastage).toBe(30576)
+    expect(cb.perPiece).toBeGreaterThan(cb.perPieceWithoutWastage)
+    expect(cb.perPiece).toBe(104.81)
+    expect(cb.perPieceWithoutWastage).toBe(103.33)
   })
 })

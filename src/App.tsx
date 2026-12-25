@@ -7,11 +7,17 @@ import Login from './pages/Login'
 import FinishedGoods from './pages/owner/FinishedGoods'
 import Home from './pages/owner/Home'
 import InwardDetail from './pages/owner/InwardDetail'
+import { InwardInvoicePrint, InwardSheetPrint } from './pages/owner/InwardDocs'
 import InwardList from './pages/owner/InwardList'
 import InwardNew from './pages/owner/InwardNew'
 import InwardPackingSlip from './pages/owner/InwardPackingSlip'
 import InwardPrint from './pages/owner/InwardPrint'
 import JobWorkers from './pages/owner/JobWorkers'
+import BomMaster from './pages/owner/masters/BomMaster'
+import FabricMasterPage from './pages/owner/masters/FabricMasterPage'
+import MastersHub from './pages/owner/masters/MastersHub'
+import PartyMaster from './pages/owner/masters/PartyMaster'
+import TransportMaster from './pages/owner/masters/TransportMaster'
 import ProductMasterPrint from './pages/owner/ProductMasterPrint'
 import ProductionDetail from './pages/owner/ProductionDetail'
 import ProductionList from './pages/owner/ProductionList'
@@ -37,6 +43,8 @@ function AppRoutes() {
     <Routes>
       {/* full-page, printable – no sidebar */}
       {user.role === 'owner' && <Route path="/inward/print" element={<InwardPrint />} />}
+      {user.role === 'owner' && <Route path="/inward/:id/print" element={<InwardSheetPrint />} />}
+      {user.role === 'owner' && <Route path="/inward/:id/invoice" element={<InwardInvoicePrint />} />}
       {user.role === 'owner' && <Route path="/inward/:id/packing-slip" element={<InwardPackingSlip />} />}
       {user.role === 'owner' && <Route path="/product-master/print" element={<ProductMasterPrint />} />}
       {user.role === 'owner' && <Route path="/product-master/print/:category" element={<ProductMasterPrint />} />}
@@ -55,6 +63,12 @@ function AppRoutes() {
             <Route path="/inward/new" element={<InwardNew />} />
             <Route path="/inward/:id/edit" element={<InwardNew />} />
             <Route path="/inward/:id" element={<InwardDetail />} />
+            <Route path="/masters" element={<MastersHub />} />
+            <Route path="/masters/product" element={<Navigate to="/product-master" replace />} />
+            <Route path="/masters/party" element={<PartyMaster />} />
+            <Route path="/masters/transport" element={<TransportMaster />} />
+            <Route path="/masters/fabric" element={<FabricMasterPage />} />
+            <Route path="/masters/bom" element={<BomMaster />} />
             <Route path="/product-master" element={<Styles />} />
             <Route path="/product-master/category/:category" element={<Styles />} />
             <Route path="/product-master/fabric/:fabric" element={<Styles />} />

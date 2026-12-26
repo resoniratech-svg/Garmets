@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router'
-import { stepOf } from '../data/derived'
+import { unitCounts } from '../pages/unit/UnitList'
 import { useData } from '../data/store'
 import { cx, Icon, Modal, UnitTag } from './ui'
 
@@ -21,15 +21,13 @@ function useNav(): NavItem[] {
       { to: '/inward', label: 'Inward', icon: 'inward' },
       { to: '/masters', label: 'Masters', icon: 'masters' },
       { to: '/production', label: 'Production', icon: 'productions' },
-      { to: '/job-workers', label: 'Job Workers', icon: 'workers' },
+      { to: '/people', label: 'People', icon: 'workers' },
       { to: '/finished-goods', label: 'Finished Goods', icon: 'finished' },
     ]
-  const unit = user.role
-  const at = (status: string) =>
-    db.productions.filter((p) => !p.closedAt && p.current === unit && stepOf(p, unit)?.status === status).length
+  const counts = unitCounts(db.productions, user.role)
   return [
-    { to: '/u/new', label: 'New', icon: 'inbox', count: at('sent') },
-    { to: '/u/working', label: 'Working', icon: 'clock', count: at('received') },
+    { to: '/u/new', label: 'New', icon: 'inbox', count: counts.new },
+    { to: '/u/working', label: 'Working', icon: 'clock', count: counts.working },
     { to: '/u/done', label: 'Done', icon: 'done' },
   ]
 }
@@ -47,7 +45,7 @@ function Brand({ to }: { to: string }) {
 const PHONE_MAIN = ['/home', '/inward', '/masters', '/production']
 
 export default function Layout() {
-  const { user, logout } = useData()
+  const { user, logout, syncStatus, syncError, pushToSupabase } = useData()
   const nav = useNav()
   const { pathname } = useLocation()
   const [moreOpen, setMoreOpen] = useState(false)
@@ -87,6 +85,40 @@ export default function Layout() {
           ))}
         </nav>
         <div className="border-t border-slate-200 p-4">
+          <div className="mb-2 flex items-center justify-between gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 font-medium text-slate-600" title={syncError ?? undefined}>
+              <span
+                className={cx(
+                  'size-2 rounded-full',
+                  syncStatus === 'synced'
+                    ? 'bg-emerald-500'
+                    : syncStatus === 'syncing' || syncStatus === 'connecting'
+                      ? 'bg-indigo-500 animate-pulse'
+                      : syncStatus === 'error'
+                        ? 'bg-red-500'
+                        : 'bg-slate-400',
+                )}
+              />
+              {syncStatus === 'synced'
+                ? 'Supabase Synced'
+                : syncStatus === 'syncing'
+                  ? 'Syncing…'
+                  : syncStatus === 'connecting'
+                    ? 'Connecting DB…'
+                    : syncStatus === 'error'
+                      ? 'Sync Error'
+                      : 'Local DB only'}
+            </span>
+            {syncStatus === 'error' && (
+              <button
+                type="button"
+                onClick={() => void pushToSupabase()}
+                className="font-semibold text-indigo-700 hover:underline"
+              >
+                Retry
+              </button>
+            )}
+          </div>
           <div className="mb-3 text-xs text-slate-500">Logged in as</div>
           <div className="mb-3">{who}</div>
           <button

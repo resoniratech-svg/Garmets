@@ -12,7 +12,10 @@ import InwardList from './pages/owner/InwardList'
 import InwardNew from './pages/owner/InwardNew'
 import InwardPackingSlip from './pages/owner/InwardPackingSlip'
 import InwardPrint from './pages/owner/InwardPrint'
-import JobWorkers from './pages/owner/JobWorkers'
+import People from './pages/owner/People'
+import IssueJobCardPrint from './pages/IssueJobCardPrint'
+import UnitCutting from './pages/unit/UnitCutting'
+import UnitIssue from './pages/unit/UnitIssue'
 import BomMaster from './pages/owner/masters/BomMaster'
 import FabricMasterPage from './pages/owner/masters/FabricMasterPage'
 import MastersHub from './pages/owner/masters/MastersHub'
@@ -21,7 +24,7 @@ import TransportMaster from './pages/owner/masters/TransportMaster'
 import ProductMasterPrint from './pages/owner/ProductMasterPrint'
 import ProductionDetail from './pages/owner/ProductionDetail'
 import ProductionList from './pages/owner/ProductionList'
-import ProductionNew from './pages/owner/ProductionNew'
+import ProductionNew from './pages/owner/ProductionNewV2'
 import { ProductionRegisterPrint, ProductionSheetPrint } from './pages/owner/ProductionPrint'
 import ProductionSlips from './pages/owner/ProductionSlips'
 import Stock from './pages/owner/Stock'
@@ -54,7 +57,9 @@ function AppRoutes() {
       {user.role === 'owner' && <Route path="/production/:id/jobcard/:unit" element={<JobCardPrint />} />}
       {user.role === 'owner' && <Route path="/productions/:id/slips" element={<RedirectWithId to={(id) => `/production/${id}/slips`} />} />}
       {user.role === 'owner' && <Route path="/productions/:id/jobcard/:unit" element={<RedirectWithId to={(id, unit) => `/production/${id}/jobcard/${unit}`} />} />}
+      {user.role === 'owner' && <Route path="/production/:id/issue/:iid/jobcard" element={<IssueJobCardPrint />} />}
       {user.role !== 'owner' && <Route path="/u/p/:id/jobcard" element={<JobCardPrint />} />}
+      {user.role !== 'owner' && <Route path="/u/i/:pid/:iid/jobcard" element={<IssueJobCardPrint />} />}
       <Route element={<Layout />}>
         {user.role === 'owner' ? (
           <>
@@ -79,8 +84,9 @@ function AppRoutes() {
             <Route path="/production" element={<ProductionList />} />
             <Route path="/production/new" element={<ProductionNew />} />
             <Route path="/production/:id" element={<ProductionDetail />} />
-            <Route path="/job-workers" element={<JobWorkers />} />
-            <Route path="/job-workers/:name" element={<JobWorkers />} />
+            <Route path="/people" element={<People />} />
+            <Route path="/job-workers" element={<Navigate to="/people" replace />} />
+            <Route path="/job-workers/:name" element={<Navigate to="/people" replace />} />
             <Route path="/finished-goods" element={<FinishedGoods />} />
             {/* Old URL redirects */}
             <Route path="/styles" element={<Navigate to="/product-master" replace />} />
@@ -97,6 +103,8 @@ function AppRoutes() {
             <Route path="/u/working" element={<UnitList tab="working" />} />
             <Route path="/u/done" element={<UnitList tab="done" />} />
             <Route path="/u/p/:id" element={<UnitProduction />} />
+            {user.role === 'cutting' && <Route path="/u/c/:pid/:cid" element={<UnitCutting />} />}
+            {user.role !== 'cutting' && <Route path="/u/i/:pid/:iid" element={<UnitIssue />} />}
             <Route path="*" element={<Navigate to="/u/new" replace />} />
           </>
         )}

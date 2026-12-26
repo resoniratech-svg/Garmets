@@ -1,7 +1,10 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { isSupabaseConfigured } from '../lib/supabase'
+import { loadDbFromSupabase, saveDbToSupabase } from './supabaseSync'
 import * as api from './api'
+import * as flow from './flowApi'
 import { emptyCharges, USERS } from './constants'
-import { buildDemo, buildFullAvailableDemo, buildPermanentFourColourInward, PERMANENT_4COL_INWARD_ID, seedVendorRates } from './demo'
+import { buildDemo, buildFullAvailableDemo, buildPermanentFourColourInward, DEFAULT_CLOTH_SWATCHES, PERMANENT_4COL_INWARD_ID, seedVendorRates } from './demo'
 import { ensureMasters } from './mastersSeed'
 import { summarizeColourCuttings } from './derived'
 import { round2 } from './format'
@@ -10,12 +13,17 @@ import type {
   BomRow,
   BomTemplate,
   Charges,
+  ConditionalRoute,
   CustomerMaster,
+  CuttingMasterStatus,
   DB,
+  DepartmentAssignment,
+  DepartmentStatus,
   FabricMaster,
   Inward,
   JobUnitMaster,
   PackedCell,
+  Person,
   PieceType,
   ProcessChargeConfig,
   ProductMasterConfig,
@@ -37,6 +45,7 @@ const VENDOR_RATE_SEED_KEY = 'garments_vendor_rates_seeded_v1'
 const PERM_4COL_SEED_KEY = 'garments_perm_4col_seeded_v1'
 const CLEAR_DEMO_STYLES_KEY = 'garments_clear_demo_styles_v1'
 const FIX_COLOUR_WASTAGE_KEY = 'garments_fix_colour_wastage_v1'
+const SWATCH_SEED_KEY = 'garments_cloth_swatches_v1'
 
 // Move data saved under the old storage keys before anything reads storage.
 if (typeof localStorage !== 'undefined') migrateStorageKeys()
@@ -60,6 +69,9 @@ export function migrate(db: DB): DB {
   if ((db.version ?? 0) < 6) {
     migrateV6(db)
   }
+  if ((db.version ?? 0) < 7) {
+    migrateV7(db)
+  }
   db.vendorRates ??= []
   db.colourImages ??= {}
   if (!db.masters) {
@@ -68,6 +80,31 @@ export function migrate(db: DB): DB {
     db.masters = ensureMasters(db.masters)
   }
   return db
+}
+
+/** v7: People. Seeded from the job-worker names used on old stages (outside persons, with the sections they worked in). Old productions stay as they are ("old format", read-only). */
+function migrateV7(db: DB) {
+  if (!db.people) {
+    const map = new Map<string, Person>()
+    for (const p of db.productions) {
+      for (const s of p.steps ?? []) {
+        const name = s.doneBy === 'jobWorker' ? s.jobWorker?.trim() : ''
+        if (!name) continue
+        const key = name.toLowerCase()
+        const person = map.get(key) ?? { id: api.uid(), name, type: 'outside' as const, sections: [], active: true }
+        if (!person.sections.includes(s.unit)) person.sections.push(s.unit)
+        map.set(key, person)
+      }
+    }
+    db.people = [...map.values()]
+  }
+  for (const p of db.productions) {
+    if (p.notesFormatVersion === 2) {
+      p.cuttings ??= []
+      p.issues ??= []
+    }
+  }
+  db.version = 7
 }
 
 /** v5: the 5 controls. Fills the new fields with safe defaults. */
@@ -268,6 +305,15 @@ function loadDb(): DB {
         )
         changed = true
       }
+      if (!localStorage.getItem(SWATCH_SEED_KEY)) {
+        upgraded.colourImages = { ...DEFAULT_CLOTH_SWATCHES, ...(upgraded.colourImages ?? {}) }
+        const perm = upgraded.inwards.find((inw) => inw.id === PERMANENT_4COL_INWARD_ID)
+        if (perm?.fabrics?.[0] && !perm.fabrics[0].image) {
+          perm.fabrics[0].image = '/swatches/biscuit.jpg'
+        }
+        changed = true
+        localStorage.setItem(SWATCH_SEED_KEY, '1')
+      }
       if (changed) {
         localStorage.setItem(DB_KEY, JSON.stringify(upgraded))
       }
@@ -289,9 +335,16 @@ function loadUser(): User | null {
   return USERS.find((u) => u.id === id) ?? null
 }
 
+export type SyncStatus = 'local' | 'connecting' | 'synced' | 'syncing' | 'error'
+
 interface DataContext {
   db: DB
+  flow: FlowActions
   user: User | null
+  syncStatus: SyncStatus
+  syncError: string | null
+  pushToSupabase: () => Promise<void>
+  pullFromSupabase: () => Promise<void>
   login: (u: User) => void
   logout: () => void
   resetDemo: () => void
@@ -360,6 +413,74 @@ interface DataContext {
   deleteFabricMaster: (id: string) => void
   saveBomTemplate: (input: Omit<BomTemplate, 'id'>, id?: string) => BomTemplate
   deleteBomTemplate: (id: string) => void
+  assignCuttingMaster: (productionId: string, entryId: string, masterName: string, note?: string) => void
+  saveCuttingNotes: (productionId: string, entryId: string, notes: string) => void
+  setCuttingStatus: (productionId: string, entryId: string, status: CuttingMasterStatus) => void
+  createEndBitsCuttingTask: (productionId: string, input: api.EndBitsCuttingInput) => ReturnType<typeof api.createEndBitsCuttingTask>
+  assignDepartmentCuttings: (
+    productionId: string,
+    unit: UnitId,
+    cuttingEntryIds: string[],
+    worker: string,
+    issuedQtyByEntry?: Record<string, number>,
+  ) => DepartmentAssignment[]
+  recordDepartmentWork: (
+    productionId: string,
+    unit: UnitId,
+    cuttingEntryId: string,
+    input: { issuedQty?: number; receivedQty: number; rejectedQty?: number; remarks?: string; status?: DepartmentStatus },
+  ) => DepartmentAssignment
+  addConditionalRoute: (
+    productionId: string,
+    input: {
+      cuttingEntryId: string
+      groupLabel: string
+      sizes?: string[]
+      qty: number
+      fromUnit: UnitId
+      toUnit: UnitId
+      skippedUnits: UnitId[]
+      worker?: string
+      remarks?: string
+    },
+  ) => ConditionalRoute
+  updateConditionalRouteProgress: (
+    productionId: string,
+    cuttingEntryId: string,
+    routeId: string,
+    input: { receivedQty: number; rejectedQty?: number; remarks?: string; status?: DepartmentStatus },
+  ) => ConditionalRoute
+}
+
+type FlowFns = typeof flow
+type Bound<F> = F extends (db: DB, ...args: infer A) => infer R ? (...args: A) => R : never
+/** New format actions (people, cuttings, issues), bound to the live data */
+export type FlowActions = {
+  [K in
+    | 'savePerson'
+    | 'deletePerson'
+    | 'createProductionV2'
+    | 'addCutting'
+    | 'updateCutting'
+    | 'deleteCutting'
+    | 'sendCuttingToMaster'
+    | 'recallCutting'
+    | 'confirmCutting'
+    | 'sendBackCutting'
+    | 'createEndBitsCutting'
+    | 'returnEndBitsToStock'
+    | 'receiveCutting'
+    | 'addCuttingNote'
+    | 'saveCuttingForm'
+    | 'submitCutting'
+    | 'sendToNextSection'
+    | 'cancelIssue'
+    | 'acceptIssue'
+    | 'addIssueReceipt'
+    | 'removeIssueReceipt'
+    | 'submitIssue'
+    | 'confirmIssue'
+    | 'sendBackIssue']: Bound<FlowFns[K]>
 }
 
 const Ctx = createContext<DataContext | null>(null)
@@ -367,21 +488,124 @@ const Ctx = createContext<DataContext | null>(null)
 export function DataProvider({ children }: { children: ReactNode }) {
   const [db, setDb] = useState<DB>(loadDb)
   const [user, setUser] = useState<User | null>(loadUser)
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(isSupabaseConfigured ? 'connecting' : 'local')
+  const [syncError, setSyncError] = useState<string | null>(null)
   const ref = useRef(db)
+  const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const syncingRef = useRef(false)
+  const dirtyRef = useRef(false)
 
-  /** Runs a change on a copy of the data, saves it, and returns the result. Throws on error. */
+  const flushSync = useCallback(async () => {
+    if (!isSupabaseConfigured || syncingRef.current) return
+    syncingRef.current = true
+    dirtyRef.current = false
+    setSyncStatus('syncing')
+    try {
+      await saveDbToSupabase(ref.current)
+      setSyncError(null)
+      setSyncStatus('synced')
+    } catch (e) {
+      setSyncError(e instanceof Error ? e.message : 'Supabase sync failed')
+      setSyncStatus('error')
+    } finally {
+      syncingRef.current = false
+      if (dirtyRef.current) {
+        syncTimer.current = setTimeout(() => {
+          void flushSync()
+        }, 400)
+      }
+    }
+  }, [])
+
+  const scheduleSync = useCallback(() => {
+    if (!isSupabaseConfigured) return
+    dirtyRef.current = true
+    if (syncTimer.current) clearTimeout(syncTimer.current)
+    syncTimer.current = setTimeout(() => {
+      void flushSync()
+    }, 600)
+  }, [flushSync])
+
+  const pullFromSupabase = useCallback(async () => {
+    if (!isSupabaseConfigured) return
+    setSyncStatus('connecting')
+    try {
+      const remote = await loadDbFromSupabase()
+      if (remote) {
+        const upgraded = migrate(remote)
+        ref.current = upgraded
+        localStorage.setItem(DB_KEY, JSON.stringify(upgraded))
+        setDb(upgraded)
+        setSyncError(null)
+        setSyncStatus('synced')
+      } else {
+        // First-time connect: push current local DB up to Supabase
+        await saveDbToSupabase(ref.current)
+        setSyncError(null)
+        setSyncStatus('synced')
+      }
+    } catch (e) {
+      setSyncError(e instanceof Error ? e.message : 'Supabase load failed')
+      setSyncStatus('error')
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return
+    void pullFromSupabase()
+    return () => {
+      if (syncTimer.current) clearTimeout(syncTimer.current)
+    }
+  }, [pullFromSupabase])
+
+  /** Runs a change on a copy of the data, saves it locally immediately, and syncs to Supabase in the background. */
   const mutate = useCallback(<R,>(fn: (d: DB) => R): R => {
     const draft = structuredClone(ref.current)
     const result = fn(draft)
     ref.current = draft
     localStorage.setItem(DB_KEY, JSON.stringify(draft))
     setDb(draft)
+    scheduleSync()
     return result
-  }, [])
+  }, [scheduleSync])
 
   const value = useMemo<DataContext>(
     () => ({
       db,
+      syncStatus,
+      syncError,
+      pushToSupabase: flushSync,
+      pullFromSupabase,
+      flow: Object.fromEntries(
+        (
+          [
+            'savePerson',
+            'deletePerson',
+            'createProductionV2',
+            'addCutting',
+            'updateCutting',
+            'deleteCutting',
+            'sendCuttingToMaster',
+            'recallCutting',
+            'confirmCutting',
+            'sendBackCutting',
+            'createEndBitsCutting',
+            'returnEndBitsToStock',
+            'receiveCutting',
+            'addCuttingNote',
+            'saveCuttingForm',
+            'submitCutting',
+            'sendToNextSection',
+            'cancelIssue',
+            'acceptIssue',
+            'addIssueReceipt',
+            'removeIssueReceipt',
+            'submitIssue',
+            'confirmIssue',
+            'sendBackIssue',
+          ] as const
+        ).map((k) => [k, (...args: unknown[]) => mutate((d) => (flow[k] as (db: DB, ...a: unknown[]) => unknown)(d, ...args))]),
+      ) as unknown as FlowActions,
       user,
       login: (u) => {
         localStorage.setItem(USER_KEY, u.id)
@@ -424,7 +648,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
             nextInward: Math.max(d.nextInward ?? 1, 1522),
             nextProduction: 1,
             nextIssue: 100,
-            version: 6,
+            people: d.people ?? [],
+            version: 7,
           })
         })
       },
@@ -503,6 +728,23 @@ export function DataProvider({ children }: { children: ReactNode }) {
       deleteBomTemplate: (id) => {
         mutate((d) => api.deleteBomTemplate(d, id))
       },
+      assignCuttingMaster: (productionId, entryId, masterName, note) => {
+        mutate((d) => api.assignCuttingMaster(d, productionId, entryId, masterName, note))
+      },
+      saveCuttingNotes: (productionId, entryId, notes) => {
+        mutate((d) => api.saveCuttingNotes(d, productionId, entryId, notes))
+      },
+      setCuttingStatus: (productionId, entryId, status) => {
+        mutate((d) => api.setCuttingStatus(d, productionId, entryId, status))
+      },
+      createEndBitsCuttingTask: (productionId, input) => mutate((d) => api.createEndBitsCuttingTask(d, productionId, input)),
+      assignDepartmentCuttings: (productionId, unit, cuttingEntryIds, worker, issuedQtyByEntry) =>
+        mutate((d) => api.assignDepartmentCuttings(d, productionId, unit, cuttingEntryIds, worker, issuedQtyByEntry)),
+      recordDepartmentWork: (productionId, unit, cuttingEntryId, input) =>
+        mutate((d) => api.recordDepartmentWork(d, productionId, unit, cuttingEntryId, input)),
+      addConditionalRoute: (productionId, input) => mutate((d) => api.addConditionalRoute(d, productionId, input)),
+      updateConditionalRouteProgress: (productionId, cuttingEntryId, routeId, input) =>
+        mutate((d) => api.updateConditionalRouteProgress(d, productionId, cuttingEntryId, routeId, input)),
       saveSlip: (id, slip) => {
         mutate((d) => api.saveSlip(d, id, slip))
       },
@@ -510,7 +752,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         mutate((d) => api.setStages(d, id, units))
       },
     }),
-    [db, user, mutate],
+    [db, user, mutate, syncStatus, syncError, flushSync, pullFromSupabase],
   )
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>

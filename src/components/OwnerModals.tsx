@@ -9,7 +9,15 @@ import { ProductionTypeTag, WorkFormView } from './shared'
 import { Button, Combo, cx, Field, Modal, NumInput, Segmented, Select, TextArea, UnitTag, useRun } from './ui'
 
 /** Owner checks a unit's submission: Confirm ✓ or Send back with a note. */
-export function CheckModal({ productionId, onClose }: { productionId: string | null; onClose: () => void }) {
+export function CheckModal({
+  productionId,
+  onClose,
+  inline = false,
+}: {
+  productionId: string | null
+  onClose: () => void
+  inline?: boolean
+}) {
   const { db, confirmStep, sendBack } = useData()
   const run = useRun()
   const [mode, setMode] = useState<'view' | 'back'>('view')
@@ -55,33 +63,29 @@ export function CheckModal({ productionId, onClose }: { productionId: string | n
     if (run(() => sendBack(p.id, note), `Sent back to ${u.name}`)) onClose()
   }
 
-  return (
-    <Modal
-      open
-      onClose={onClose}
-      title={`Check ${p.no}`}
-      footer={
-        mode === 'view' ? (
-          <>
-            <Button variant="danger" onClick={() => setMode('back')}>
-              Send back
-            </Button>
-            <Button variant="success" onClick={doConfirm}>
-              {step.unit === 'dispatch' ? 'Confirm & close ✓' : 'Confirm ✓'}
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button variant="secondary" onClick={() => setMode('view')}>
-              Cancel
-            </Button>
-            <Button variant="danger" className="!bg-red-600 !text-white hover:!bg-red-700" onClick={doSendBack}>
-              Send back
-            </Button>
-          </>
-        )
-      }
-    >
+  const footerButtons =
+    mode === 'view' ? (
+      <>
+        <Button variant="danger" onClick={() => setMode('back')}>
+          Send back
+        </Button>
+        <Button variant="success" onClick={doConfirm}>
+          {step.unit === 'dispatch' ? 'Confirm & close ✓' : 'Confirm ✓'}
+        </Button>
+      </>
+    ) : (
+      <>
+        <Button variant="secondary" onClick={() => setMode('view')}>
+          Cancel
+        </Button>
+        <Button variant="danger" className="!bg-red-600 !text-white hover:!bg-red-700" onClick={doSendBack}>
+          Send back
+        </Button>
+      </>
+    )
+
+  const body = (
+    <>
       <div className="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-600">
         <UnitTag unit={step.unit} /> <JobWorkerTag step={step} /> <b>{currentIssueNo(p)}</b> · submitted on {fmtDate(step.submittedAt)}
         <span className="w-full font-medium text-slate-800">
@@ -199,6 +203,27 @@ export function CheckModal({ productionId, onClose }: { productionId: string | n
           </Field>
         </div>
       )}
+    </>
+  )
+
+  if (inline) {
+    return (
+      <div className="rounded-xl border-2 border-indigo-300 bg-white p-4 shadow-sm md:p-6">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+          <h2 className="text-lg font-bold text-slate-900">Check {p.no}</h2>
+          <Button variant="secondary" className="!min-h-9 !px-3 text-sm" onClick={onClose}>
+            Close
+          </Button>
+        </div>
+        {body}
+        <div className="mt-5 flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-4">{footerButtons}</div>
+      </div>
+    )
+  }
+
+  return (
+    <Modal open onClose={onClose} title={`Check ${p.no}`} footer={footerButtons}>
+      {body}
     </Modal>
   )
 }

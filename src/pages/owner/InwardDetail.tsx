@@ -301,7 +301,12 @@ export default function InwardDetail() {
               <div key={g.key} className="rounded-xl border border-slate-200 bg-slate-50/40 p-3.5">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2.5">
                   <div className="flex items-center gap-3">
-                    <FabricSwatch colour={g.colour} image={colourImages[g.key]} size="sm" showLabel={false} />
+                    <FabricSwatch
+                      colour={g.colour}
+                      image={colourImages[g.key] || inwardFabricOfPiece(inw, g.pieces[0]).image}
+                      size="sm"
+                      showLabel={false}
+                    />
                     <div>
                       <div className="text-sm font-bold text-slate-900">
                         {gIdx + 1}. {g.colour} · {g.pieces.length} {g.pieces.length === 1 ? 'Roll' : 'Rolls'}

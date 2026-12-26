@@ -1,125 +1,146 @@
+import { useState } from 'react'
 import { useNavigate } from 'react-router'
-import { JobWorkerTag } from '../../components/Controls'
-import { ProductionTypeTag } from '../../components/shared'
-import { Badge, Button, DataList, EmptyState, PageTitle } from '../../components/ui'
-import { stepOf } from '../../data/derived'
-import { fmtDate } from '../../data/format'
+import { CuttingStatusBadge, IssueStatusBadge } from '../../components/flow/views'
+import { Badge, EmptyState, Field, PageTitle, Select } from '../../components/ui'
+import { cuttingLabel, cuttingsOf, isNewFormat, issuePending, issuesOf, personName, sectionName } from '../../data/derived'
+import { describeParts } from '../../data/flowApi'
+import { fmtDate, num } from '../../data/format'
 import { useData } from '../../data/store'
-import type { Production, Step, UnitId } from '../../data/types'
+import type { Cutting, Issue, Production, UnitId } from '../../data/types'
 
-type Tab = 'new' | 'working' | 'done'
+export type UnitTab = 'new' | 'working' | 'done'
 
-const TITLES: Record<Tab, { title: string; sub: string; empty: string }> = {
-  new: { title: 'New', sub: 'Work sent to you. Open it, check the materials, then tap Received.', empty: 'No new work right now' },
-  working: { title: 'Working', sub: 'Fill the form and Submit when the work is done.', empty: 'Nothing in progress' },
-  done: { title: 'Done', sub: 'Work you have submitted.', empty: 'Nothing submitted yet' },
+const TITLES: Record<UnitTab, { title: string; empty: string }> = {
+  new: { title: 'New', empty: 'No new work right now' },
+  working: { title: 'Working', empty: 'Nothing in progress' },
+  done: { title: 'Done', empty: 'Nothing submitted yet' },
 }
 
-function doneStatus(p: Production, s: Step) {
-  if (p.closedAt) return <Badge tone="green">Closed</Badge>
-  if (s.status === 'confirmed') return <Badge tone="green">Confirmed ✓</Badge>
-  return <Badge tone="amber">Waiting for owner</Badge>
+const CUT_TAB: Record<Cutting['status'], UnitTab | null> = { notSent: null, sent: 'new', received: 'working', sentBack: 'working', submitted: 'done', confirmed: 'done' }
+const ISSUE_TAB: Record<Issue['status'], UnitTab> = { sent: 'new', accepted: 'working', sentBack: 'working', submitted: 'done', confirmed: 'done' }
+
+/** Counts for the menu badges */
+export function unitCounts(productions: Production[], unit: UnitId) {
+  const out = { new: 0, working: 0 }
+  for (const p of productions) {
+    if (!isNewFormat(p) || p.closedAt) continue
+    if (unit === 'cutting')
+      for (const c of cuttingsOf(p)) {
+        const t = CUT_TAB[c.status]
+        if (t === 'new' || t === 'working') out[t]++
+      }
+    else
+      for (const i of issuesOf(p)) {
+        if (i.section !== unit) continue
+        const t = ISSUE_TAB[i.status]
+        if (t === 'new' || t === 'working') out[t]++
+      }
+  }
+  return out
 }
 
-export default function UnitList({ tab }: { tab: Tab }) {
+const SUBS: Record<UnitTab, string> = {
+  new: 'Work sent to you. Open it, check it, then tap Received / Accept.',
+  working: 'Fill it in and Submit when the work is done.',
+  done: 'Work you have submitted.',
+}
+
+export default function UnitList({ tab }: { tab: UnitTab }) {
   const { db, user } = useData()
   const navigate = useNavigate()
   const unit = user!.role as UnitId
-
-  const rows = db.productions
-    .map((p) => ({ p, s: stepOf(p, unit) }))
-    .filter((r): r is { p: Production; s: Step } => {
-      const { p, s } = r
-      if (!s) return false
-      if (tab === 'new') return !p.closedAt && p.current === unit && s.status === 'sent'
-      if (tab === 'working') return !p.closedAt && p.current === unit && s.status === 'received'
-      return s.status === 'submitted' || s.status === 'confirmed'
-    })
-    .sort((a, b) => (b.s.submittedAt ?? b.s.sentAt ?? '').localeCompare(a.s.submittedAt ?? a.s.sentAt ?? ''))
-
+  const people = db.people ?? []
+  const sectionPeople = people.filter((x) => x.sections.includes(unit))
+  const [personId, setPersonId] = useState('')
   const t = TITLES[tab]
-  const open = (r: { p: Production }) => navigate(`/u/p/${r.p.id}`)
-  const dateOf = (s: Step) => (tab === 'done' ? `Submitted ${fmtDate(s.submittedAt)}` : `Sent ${fmtDate(s.sentAt)}`)
+  const prods = db.productions.filter(isNewFormat).filter((p) => tab === 'done' || !p.closedAt)
+
+  const cutRows =
+    unit === 'cutting'
+      ? prods
+          .flatMap((p) => cuttingsOf(p).map((c) => ({ p, c })))
+          .filter(({ c }) => CUT_TAB[c.status] === tab && (!personId || c.personId === personId))
+          .sort((a, b) => (b.c.submittedAt ?? b.c.sentAt ?? '').localeCompare(a.c.submittedAt ?? a.c.sentAt ?? ''))
+      : []
+  const issueRows =
+    unit !== 'cutting'
+      ? prods
+          .flatMap((p) => issuesOf(p).map((i) => ({ p, i })))
+          .filter(({ i }) => i.section === unit && ISSUE_TAB[i.status] === tab && (!personId || i.personId === personId))
+          .sort((a, b) => (b.i.submittedAt ?? b.i.sentAt).localeCompare(a.i.submittedAt ?? a.i.sentAt))
+      : []
+  const count = unit === 'cutting' ? cutRows.length : issueRows.length
 
   return (
     <>
-      <PageTitle title={t.title} sub={t.sub} />
-      {rows.length === 0 ? (
+      <PageTitle title={t.title} sub={SUBS[tab]} />
+      {sectionPeople.length > 1 && (
+        <Field label="Person" className="mb-4 w-full sm:w-64">
+          <Select value={personId} onChange={(e) => setPersonId(e.target.value)} aria-label="Filter by person">
+            <option value="">All persons</option>
+            {sectionPeople.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name} ({x.type === 'inhouse' ? 'in-house' : 'outside'})
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )}
+      {count === 0 ? (
         <EmptyState title={t.empty} text={tab === 'new' ? 'New work from the owner will show up here.' : undefined} />
       ) : (
-        <DataList
-          rows={rows}
-          rowKey={(r) => r.p.id}
-          onOpen={open}
-          columns={[
-            {
-              label: 'Production No',
-              cell: ({ p }) => (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-semibold text-slate-900">{p.no}</span>
-                  <ProductionTypeTag p={p} />
-                </div>
-              ),
-            },
-            { label: 'MI No (stage)', cell: ({ s }) => <span className="font-medium text-indigo-700">{s.issueNo}</span> },
-            {
-              label: 'Style',
-              cell: ({ p, s }) => (
-                <>
-                  {p.style.styleName} / {p.style.styleId}
-                  <span className="block text-xs text-slate-500">{p.style.product}</span>
-                  <JobWorkerTag step={s} className="mt-1" />
-                  {s.note && tab === 'working' && (
-                    <span className="mt-1 block max-w-xs text-xs text-red-700">
-                      <b>Sent back:</b> {s.note}
-                    </span>
-                  )}
-                </>
-              ),
-            },
-            { label: 'Gender · Model · Sleeves', cell: ({ p }) => [p.style.gender, p.style.model, p.style.sleeves].filter(Boolean).join(' · ') },
-            { label: 'Fabric', cell: ({ p }) => p.style.fabric },
-            { label: 'Date', cell: ({ s }) => dateOf(s) },
-            {
-              label: tab === 'done' ? 'Status' : '',
-              cell: ({ p, s }) =>
-                tab === 'done' ? (
-                  doneStatus(p, s)
-                ) : s.note ? (
-                  <Badge tone="red">Sent back</Badge>
-                ) : (
-                  <Button className="min-h-9">Open</Button>
-                ),
-            },
-          ]}
-          card={({ p, s }) => (
-            <>
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex flex-wrap items-center gap-1.5 text-lg font-bold text-slate-900">
-                  <span>
-                    {p.no} <span className="text-sm font-medium text-indigo-700">· {s.issueNo}</span>
-                  </span>
-                  <ProductionTypeTag p={p} />
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {cutRows.map(({ p, c }) => (
+            <button key={c.id} type="button" onClick={() => navigate(`/u/c/${p.id}/${c.id}`)} className="rounded-xl border border-slate-200 bg-white p-4 text-left shadow-sm hover:border-indigo-300 active:bg-slate-50" data-testid="cutting-card">
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-lg font-bold text-slate-900">
+                  {p.no} · {cuttingLabel(c)}
                 </span>
-                <span className="text-xs text-slate-500">{dateOf(s)}</span>
+                <CuttingStatusBadge c={c} />
               </div>
               <div className="mt-1 font-medium text-slate-800">
-                {p.style.styleName} / {p.style.styleId} · {p.style.product}
+                {c.colour} · {c.styleSnapshot.styleName} {c.styleSnapshot.styleId && `(${c.styleSnapshot.styleId})`}
               </div>
-              <JobWorkerTag step={s} className="mt-1" />
-              <div className="mt-0.5 text-sm text-slate-500">
-                {[p.style.gender, p.style.model, p.style.sleeves && `${p.style.sleeves} sleeves`, p.style.fabric].filter(Boolean).join(' · ')}
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-slate-600">
+                <Badge tone="indigo">{personName(people, c.personId)}</Badge>
+                <span>{tab === 'done' ? `Submitted ${fmtDate(c.submittedAt)}` : `Sent ${fmtDate(c.sentAt)}`}</span>
               </div>
-              {s.note && tab === 'working' && (
-                <p className="mt-2 rounded-lg bg-red-50 p-2 text-sm text-red-700">
-                  <b>Sent back:</b> {s.note}
-                </p>
-              )}
-              <div className="mt-3">{tab === 'done' ? doneStatus(p, s) : <Button full>Open</Button>}</div>
-            </>
-          )}
-        />
+              {c.status === 'sentBack' && c.sendBackNote && <p className="mt-2 rounded-lg bg-red-50 p-2 text-sm text-red-700">Sent back: {c.sendBackNote}</p>}
+              {tab !== 'done' && <OpenPill />}
+            </button>
+          ))}
+          {issueRows.map(({ p, i }) => {
+            const pend = issuePending(i)
+            const cs = i.parts.map((pt) => cuttingsOf(p).find((c) => c.id === pt.cuttingId)).filter((c): c is Cutting => !!c)
+            return (
+              <button key={i.id} type="button" onClick={() => navigate(`/u/i/${p.id}/${i.id}`)} className="rounded-xl border border-slate-200 bg-white p-4 text-left shadow-sm hover:border-indigo-300 active:bg-slate-50" data-testid="issue-card">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-lg font-bold text-slate-900">
+                    {p.no} <span className="text-sm font-medium text-indigo-700">· {i.miStage}</span>
+                  </span>
+                  <IssueStatusBadge i={i} />
+                </div>
+                <div className="mt-1 font-medium text-slate-800">{describeParts(p, i.parts)}</div>
+                <div className="text-sm text-slate-600">{[...new Set(cs.map((c) => `${c.colour} ${c.styleSnapshot.styleName}`))].join(' · ')}</div>
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-slate-600">
+                  <Badge tone="indigo">{personName(people, i.personId)}</Badge>
+                  <span>
+                    Issued {num(pend.issued)} · Received {num(pend.received)} · <b className={pend.pending ? 'text-amber-700' : 'text-emerald-700'}>Pending {num(pend.pending)}</b>
+                  </span>
+                </div>
+                {i.status === 'sentBack' && i.sendBackNote && <p className="mt-2 rounded-lg bg-red-50 p-2 text-sm text-red-700">Sent back: {i.sendBackNote}</p>}
+                {tab !== 'done' && <OpenPill />}
+              </button>
+            )
+          })}
+        </div>
       )}
+      <p className="mt-6 text-xs text-slate-400">{sectionName(unit)} · productions in the old format are read-only and not listed here.</p>
     </>
   )
+}
+
+/** Looks like a button; the whole card is the button */
+function OpenPill() {
+  return <span className="mt-3 flex min-h-11 w-full items-center justify-center rounded-lg bg-indigo-600 font-semibold text-white">Open</span>
 }

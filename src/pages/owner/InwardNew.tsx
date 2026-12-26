@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { BackLink, CheckLine, FabricSwatch } from '../../components/shared'
+import { BackLink, CheckLine } from '../../components/shared'
 import { ActionBar, Button, Card, Combo, cx, EmptyState, Field, Input, NumInput, PageTitle, Segmented, useRun } from '../../components/ui'
 import { nextInwardNo, uid } from '../../data/api'
-import { COLOURS } from '../../data/constants'
 import { inwardDate, inwardFabricOfPiece, inwardUnit, pieceColour, pieceUnit, pieceUsed, withUsed } from '../../data/derived'
 import { fmtDate, money, round2, round3, toNum, todayISO } from '../../data/format'
 import { useData } from '../../data/store'
@@ -30,6 +29,7 @@ interface ColourGroup {
   gsm: string
   width: string
   colour: string
+  image?: string
   rolls: RollRow[]
 }
 
@@ -53,7 +53,8 @@ function buildInitialGroups(existing: Inward | undefined, defaultUnit: Measure):
         price: firstFab?.price ? String(firstFab.price) : '',
         gsm: firstFab?.gsm ?? '',
         width: firstFab?.width ?? '',
-        colour: firstFab?.colour || 'Black',
+        colour: firstFab?.colour ?? '',
+        image: firstFab?.image,
         rolls: [{ id: uid(), type: 'Roll', qty: '', unit: defaultUnit, parcelNo: '', remarks: '' }],
       },
     ]
@@ -75,6 +76,7 @@ function buildInitialGroups(existing: Inward | undefined, defaultUnit: Measure):
         gsm: fab.gsm ?? '',
         width: fab.width ?? '',
         colour: colourName,
+        image: fab.image,
         rolls: [],
       }
       byKey.set(key, g)
@@ -190,8 +192,6 @@ export default function InwardNew() {
   }
 
   const addColourGroup = () => {
-    const usedColours = new Set(colourGroups.map((g) => g.colour.trim().toLowerCase()))
-    const nextSuggested = COLOURS.find((c) => !usedColours.has(c.toLowerCase())) ?? ''
     const prevGroup = colourGroups[colourGroups.length - 1]
     const rollId = uid()
     focusNext.current = rollId
@@ -204,7 +204,7 @@ export default function InwardNew() {
         price: prevGroup?.price ?? '',
         gsm: prevGroup?.gsm ?? '',
         width: prevGroup?.width ?? '',
-        colour: nextSuggested,
+        colour: '',
         rolls: [{ id: rollId, type: prevGroup?.rolls[0]?.type ?? 'Roll', qty: '', unit: prevGroup?.rolls[0]?.unit ?? f.billUnit, parcelNo: '', remarks: '' }],
       },
     ])
@@ -372,7 +372,6 @@ export default function InwardNew() {
     if (!f.supplier.trim()) e.supplier = 'Required'
     if (!(toNum(f.billQty) > 0)) e.billQty = 'Enter the bill quantity'
 
-    const missingColour = colourGroups.find((g) => !g.colour.trim())
     const emptyColourGroup = colourGroups.find((g) => !g.rolls.some((r) => toNum(r.qty) > 0))
     const invalidRoll = colourGroups.some((g) =>
       g.rolls.some((r, idx) => {
@@ -384,13 +383,11 @@ export default function InwardNew() {
     const missingFabric = colourGroups.find((g) => !g.fabricName.trim())
 
     if (colourGroups.length === 0 || validRolls.length === 0) {
-      e.pieces = 'Add at least one colour group and roll weight'
-    } else if (missingColour) {
-      e.pieces = 'Every colour box needs a colour name'
+      e.pieces = 'Add at least one cloth group and roll weight'
     } else if (missingFabric) {
-      e.pieces = `Enter Fabric Name for ${missingFabric.colour.trim() || 'every colour'}`
+      e.pieces = `Enter Fabric Name for ${missingFabric.colour.trim() || 'every cloth'}`
     } else if (emptyColourGroup) {
-      e.pieces = `Enter at least one roll quantity for ${emptyColourGroup.colour.trim() || 'every colour'}`
+      e.pieces = `Enter at least one roll quantity for ${emptyColourGroup.colour.trim() || 'every cloth'}`
     } else if (invalidRoll) {
       e.pieces = 'Every entered roll must be greater than 0 (delete any unwanted blank rows)'
     }
@@ -398,15 +395,16 @@ export default function InwardNew() {
     setErrors(e)
     if (Object.values(e).some(Boolean)) return
 
-    // Deduplicate fabric specs across colour boxes while preserving per-colour distinct rates/fabrics/GSM/widths
-    const fabricBySpec = new Map<string, { id: string; name: string; price: number; gsm?: string; width?: string }>()
+    // Deduplicate fabric specs across cloth boxes while preserving distinct rates/fabrics/GSM/widths/images
+    const fabricBySpec = new Map<string, { id: string; name: string; price: number; gsm?: string; width?: string; image?: string }>()
     const fabricIdByGroup = new Map<string, string>()
     for (const g of colourGroups) {
       const name = g.fabricName.trim()
       const price = toNum(g.price)
       const gsm = g.gsm.trim()
       const width = g.width.trim()
-      const specKey = `${name.toLowerCase()}|${round2(price)}|${gsm.toLowerCase()}|${width.toLowerCase()}`
+      const img = g.image || undefined
+      const specKey = `${name.toLowerCase()}|${round2(price)}|${gsm.toLowerCase()}|${width.toLowerCase()}|${img ? img.slice(-24) : ''}`
       let entry = fabricBySpec.get(specKey)
       if (!entry) {
         entry = {
@@ -415,6 +413,7 @@ export default function InwardNew() {
           price,
           ...(gsm ? { gsm } : {}),
           ...(width ? { width } : {}),
+          ...(img ? { image: img } : {}),
         }
         fabricBySpec.set(specKey, entry)
       }
@@ -479,7 +478,7 @@ export default function InwardNew() {
       <BackLink to={existing ? `/inward/${existing.id}` : '/inward'} label={existing ? existing.no : 'Inward'} />
       <PageTitle
         title={existing ? `Edit ${existing.no}` : 'New Inward'}
-        sub={existing ? `${existing.supplier} · GRD ${fmtDate(inwardDate(existing))}` : 'Fabric bought · Colour-wise Roll Entry'}
+        sub={existing ? `${existing.supplier} · GRD ${fmtDate(inwardDate(existing))}` : 'Fabric bought · Cloth Image & Roll Entry'}
       />
 
       {/* 1. Bill & transport details */}
@@ -540,11 +539,11 @@ export default function InwardNew() {
         title="Fabric Roll Details"
         action={
           <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
-              Colour-wise
+            <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 ring-1 ring-indigo-200">
+              Cloth Image
             </span>
             <Button variant="secondary" className="!min-h-9 !px-3 text-xs font-semibold" onClick={addColourGroup}>
-              + Add Colour
+              + Add Cloth
             </Button>
           </div>
         }
@@ -558,36 +557,77 @@ export default function InwardNew() {
             const groupKg = round3(group.rolls.reduce((s, r) => (r.unit === 'kg' ? s + Math.max(0, toNum(r.qty)) : s), 0))
             const groupM = round3(group.rolls.reduce((s, r) => (r.unit === 'm' ? s + Math.max(0, toNum(r.qty)) : s), 0))
             const colourKey = group.colour.trim().toLowerCase()
-            const savedImg = colourKey ? colourImages[colourKey] : undefined
+            const savedImg = group.image || (colourKey ? colourImages[colourKey] : undefined)
             const isPasteOpen = pasteGroupId === group.id
+            const onClothImagePick = (file: File | undefined) => {
+              if (!file) return
+              const reader = new FileReader()
+              reader.onload = () => {
+                if (typeof reader.result === 'string') {
+                  setGroup(group.id, { image: reader.result })
+                  if (colourKey) saveColourImage(group.colour, reader.result)
+                }
+              }
+              reader.readAsDataURL(file)
+            }
 
             return (
               <div key={group.id} className="flex flex-col rounded-xl border border-slate-200 bg-white">
-                {/* Single-colour header: Left Swatch + Colour Name underneath | Right 4 Fabric Fields */}
+                {/* Cloth Image uploader on the left | 4 Fabric Fields on the right */}
                 <div className="flex items-start gap-3 rounded-t-xl border-b border-slate-200 bg-slate-50/70 p-3">
                   <div className="flex w-28 shrink-0 flex-col items-center gap-1.5">
                     <div className="relative">
                       <span className="absolute -left-1.5 -top-1.5 z-10 grid size-5 place-items-center rounded-full bg-indigo-600 text-[10px] font-bold text-white shadow-xs">
                         {gIdx + 1}
                       </span>
-                      <FabricSwatch
-                        colour={group.colour}
-                        image={savedImg}
-                        size="compact"
-                        showLabel={false}
-                        onUpload={colourKey ? (dataUrl) => saveColourImage(group.colour, dataUrl) : undefined}
-                        onClear={savedImg && colourKey ? () => saveColourImage(group.colour, '') : undefined}
-                      />
+                      <label className="group relative flex size-24 cursor-pointer flex-col items-center justify-center overflow-hidden rounded-xl border-2 border-dashed border-slate-300 bg-white text-center transition hover:border-indigo-400 hover:bg-indigo-50/30">
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          className="sr-only"
+                          aria-label={`Upload cloth image ${gIdx + 1}`}
+                          onChange={(e) => {
+                            onClothImagePick(e.target.files?.[0])
+                            e.target.value = ''
+                          }}
+                        />
+                        {savedImg ? (
+                          <img src={savedImg} alt={`Cloth ${gIdx + 1}`} className="size-full object-cover" />
+                        ) : (
+                          <span className="px-1.5 text-[11px] font-semibold leading-tight text-slate-500 group-hover:text-indigo-700">
+                            📷
+                            <span className="mt-1 block">Add Cloth Photo</span>
+                          </span>
+                        )}
+                      </label>
                     </div>
-                    <div className="w-full">
-                      <Combo
-                        aria-label={`Colour ${gIdx + 1} name`}
-                        value={group.colour}
-                        options={COLOURS}
-                        placeholder="Colour"
-                        onValue={(v) => setGroup(group.id, { colour: v })}
-                        className="!min-h-8 h-8 text-center text-xs font-bold uppercase tracking-wide"
-                      />
+                    <div className="flex w-full items-center justify-center gap-1.5">
+                      <label className="cursor-pointer rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100">
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          className="sr-only"
+                          onChange={(e) => {
+                            onClothImagePick(e.target.files?.[0])
+                            e.target.value = ''
+                          }}
+                        />
+                        {savedImg ? 'Change' : 'Upload'}
+                      </label>
+                      {savedImg && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGroup(group.id, { image: undefined })
+                            if (colourKey) saveColourImage(group.colour, '')
+                          }}
+                          className="rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[10px] font-semibold text-red-700 hover:bg-red-100"
+                        >
+                          Remove
+                        </button>
+                      )}
                     </div>
                   </div>
 

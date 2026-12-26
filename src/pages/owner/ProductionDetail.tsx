@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import {
   BomPerPieceEditor,
@@ -17,14 +17,16 @@ import {
 } from '../../components/Controls'
 import { buildColourCuttingsFromPieces, ColourCuttingPanel, stripEmptyCuttingRows } from '../../components/ColourCuttingPanel'
 import { CuttingEntryModal } from '../../components/CuttingEntryModal'
+import { CuttingSummaryCards, DownstreamAssignmentPanel, EndBitsCuttingModal, ProductionCuttingSummary } from '../../components/CuttingSummarySection'
 import { CheckModal, SendModal, StagesModal } from '../../components/OwnerModals'
 import { MaterialsTable } from '../../components/ProductionParts'
 import { BackLink, ProductionTypeTag, StatusBadge, StyleView, WorkFormView } from '../../components/shared'
-import { Badge, Button, Card, cx, EmptyState, Input, Modal, UnitTag, useRun } from '../../components/ui'
+import { Badge, Button, Card, cx, EmptyState, Input, Modal, UnitTag, useRun, useToast } from '../../components/ui'
 import { uid } from '../../data/api'
 import { CHARGE_ROWS, EMPTY_FORM, emptyCharges, emptyProcessCharges, unitInfo } from '../../data/constants'
 import {
   canReturnBalance,
+  isNewFormat,
   costBreakdown,
   currentIssueNo,
   currentStep,
@@ -48,11 +50,48 @@ import {
 } from '../../data/derived'
 import { fmtDate, money, num, num3, qty, round2, todayISO } from '../../data/format'
 import { useData } from '../../data/store'
+import ProductionDetailV2 from './ProductionDetailV2'
 import type { CuttingColourEntry, CuttingEntry, ProcessChargeConfig, Production, Step, UnitId, WorkForm } from '../../data/types'
 
-type DetailTab = 'overview' | 'materials' | 'bom' | 'cost'
+type DetailTab = 'overview' | 'assignments' | 'materials' | 'bom' | 'cost'
 
+/** New-format productions open on the cuttings page; older ones open read-only ("old format"). */
 export default function ProductionDetail() {
+  const { id } = useParams()
+  const { db } = useData()
+  const p = db.productions.find((x) => x.id === id)
+  if (p && isNewFormat(p)) return <ProductionDetailV2 p={p} />
+  if (!p) return <OldProductionDetail />
+  return (
+    <OldFormatFrame>
+      <OldProductionDetail />
+    </OldFormatFrame>
+  )
+}
+
+/** Shows an old production as it was, with every action switched off (tabs, links and prints still work). */
+function OldFormatFrame({ children }: { children: ReactNode }) {
+  const toast = useToast()
+  return (
+    <div
+      className="[&_button:not([role=tab])]:cursor-not-allowed [&_button:not([role=tab])]:opacity-50"
+      onClickCapture={(e) => {
+        const el = (e.target as HTMLElement).closest('button, input, select, textarea, [role=button]')
+        if (!el || el.closest('[role=tablist]') || el.getAttribute('role') === 'tab') return
+        e.preventDefault()
+        e.stopPropagation()
+        toast.error('Old format: this production is read-only')
+      }}
+    >
+      <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="note">
+        <b>Old format · read-only.</b> This production was made before cuttings (C1, C2 …). You can look and print, but not change it. New productions use the new flow.
+      </div>
+      {children}
+    </div>
+  )
+}
+
+function OldProductionDetail() {
   const { id } = useParams()
   const { db, saveBomAndCharges, saveCuttingEntryBomAndCharges, deleteCuttingEntry, saveCuttingEntryForm, saveColourImage } = useData()
   const run = useRun()
@@ -67,6 +106,7 @@ export default function ProductionDetail() {
   const [cutModalOpen, setCutModalOpen] = useState(false)
   const [editCutEntry, setEditCutEntry] = useState<CuttingEntry | null>(null)
   const [cutFormEntry, setCutFormEntry] = useState<CuttingEntry | null>(null)
+  const [endBitsMeasure, setEndBitsMeasure] = useState<'kg' | 'm' | null>(null)
 
   const p = db.productions.find((x) => x.id === id)
   const entries = p ? cuttingEntriesOf(p) : []
@@ -142,12 +182,20 @@ export default function ProductionDetail() {
   let main: { label: string; onClick: () => void } | null = null
   let info: string | null = null
   if (p.closedAt) info = `Closed on ${fmtDate(p.closedAt)} · read-only`
-  else if (cur?.status === 'submitted') main = { label: 'Check submission', onClick: () => setCheckOpen(true) }
+  else if (cur?.status === 'submitted')
+    main = {
+      label: 'Check submission',
+      onClick: () => {
+        setCheckOpen(true)
+        setTimeout(() => document.getElementById('inline-check-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
+      },
+    }
   else if (!p.current) main = { label: neverSent(p) ? 'Send to a unit' : 'Send to next unit', onClick: () => setSendOpen(true) }
   else if (cur) info = `With ${isJobWork(cur) ? `${cur.jobWorker} (${unitInfo(cur.unit).short})` : unitInfo(cur.unit).name} – ${cur.status === 'sent' ? 'not received yet' : 'working'}`
 
   const tabs: { id: DetailTab; label: string; badge?: string }[] = [
     { id: 'overview', label: 'Overview' },
+    { id: 'assignments', label: 'Assignments & Routing', badge: String(entries.length) },
     { id: 'materials', label: 'Materials', badge: String(rows.length) },
     { id: 'bom', label: 'BOM & Charges', badge: dirty ? 'Unsaved' : undefined },
     { id: 'cost', label: 'Costing' },
@@ -228,6 +276,12 @@ export default function ProductionDetail() {
             </p>
           )}
         </Card>
+
+        {checkOpen && (
+          <div id="inline-check-panel" className="scroll-mt-4">
+            <CheckModal inline productionId={p.id} onClose={() => setCheckOpen(false)} />
+          </div>
+        )}
 
         {/* 2. KPI Strip */}
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -358,6 +412,7 @@ export default function ProductionDetail() {
                     onClick={() => {
                       setEditCutEntry(null)
                       setCutModalOpen(true)
+                      setTimeout(() => document.getElementById('inline-cutting-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
                     }}
                   >
                     + Add Cutting Entry
@@ -428,6 +483,7 @@ export default function ProductionDetail() {
                               onClick={() => {
                                 setEditCutEntry(entry)
                                 setCutModalOpen(true)
+                                setTimeout(() => document.getElementById('inline-cutting-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
                               }}
                             >
                               Edit Setup
@@ -500,8 +556,60 @@ export default function ProductionDetail() {
               />
             </div>
             <LeftoverPiecesCard p={p} />
+
+            {cutModalOpen && (
+              <div id="inline-cutting-editor" className="scroll-mt-4">
+                <CuttingEntryModal
+                  inline
+                  open={cutModalOpen}
+                  production={p}
+                  entry={editCutEntry}
+                  onClose={() => {
+                    setCutModalOpen(false)
+                    setEditCutEntry(null)
+                  }}
+                />
+              </div>
+            )}
+
+            {/* Individual Cutting Summary Cards */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-slate-900">
+                  Cutting Summary Cards ({entries.length})
+                </h2>
+                {!p.closedAt && (
+                  <Button
+                    variant="secondary"
+                    className="!min-h-8 !px-3 text-xs"
+                    onClick={() => {
+                      setEditCutEntry(null)
+                      setCutModalOpen(true)
+                      setTimeout(() => document.getElementById('inline-cutting-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
+                    }}
+                  >
+                    + Add Cutting Entry
+                  </Button>
+                )}
+              </div>
+              <CuttingSummaryCards
+                production={p}
+                entries={entries}
+                mode="owner"
+                onOpenEntry={(entry) => setCutFormEntry(entry)}
+              />
+            </div>
+
+            {/* Consolidated Production Cutting Summary (KG & Meter separate + End Bits) */}
+            <ProductionCuttingSummary
+              production={p}
+              showEndBitsAction
+              onCreateEndBits={(m) => setEndBitsMeasure(m)}
+            />
           </div>
         )}
+
+        {tab === 'assignments' && <DownstreamAssignmentPanel production={p} />}
 
         {tab === 'materials' && (
           <div className="space-y-4">
@@ -630,7 +738,6 @@ export default function ProductionDetail() {
         {tab === 'cost' && <CostCard p={p} />}
       </div>
 
-      <CheckModal productionId={checkOpen ? p.id : null} onClose={() => setCheckOpen(false)} />
       <SendModal productionId={sendOpen ? p.id : null} onClose={() => setSendOpen(false)} />
       <StagesModal productionId={stagesOpen ? p.id : null} onClose={() => setStagesOpen(false)} />
       <ReturnModal
@@ -639,15 +746,6 @@ export default function ProductionDetail() {
         onClose={() => {
           setReturnOpen(false)
           setReturnEntryId(null)
-        }}
-      />
-      <CuttingEntryModal
-        open={cutModalOpen}
-        production={p}
-        entry={editCutEntry}
-        onClose={() => {
-          setCutModalOpen(false)
-          setEditCutEntry(null)
         }}
       />
       {cutFormEntry && (
@@ -661,6 +759,14 @@ export default function ProductionDetail() {
             }
           }}
           onSaveColourImage={(col, url) => saveColourImage(col, url)}
+        />
+      )}
+      {endBitsMeasure && (
+        <EndBitsCuttingModal
+          open
+          production={p}
+          measure={endBitsMeasure}
+          onClose={() => setEndBitsMeasure(null)}
         />
       )}
       <ReceiptModal productionId={receiptFor ? p.id : null} unit={receiptFor} onClose={() => setReceiptFor(null)} />
@@ -1194,7 +1300,7 @@ function RecordCuttingEntryModal({
     })
     const sum = summarizeColourCuttings(stripped)
     if (!(sum.totalProdQty > 0)) {
-      return setError('Enter Lay Marking Size and Lay QTY so Production Qty is greater than 0')
+      return setError('Enter Lay Marking Size and Lay QTY so Cutting Quantity is greater than 0')
     }
     const firstRawSize = form.laySize.trim() || stripped.find((c) => c.laySize.trim())?.laySize.trim() || ''
     const singleAvg = sum.perColour.length === 1 && sum.perColour[0].hasLayAvg ? String(sum.perColour[0].layAvgKg) : ''
@@ -1246,6 +1352,9 @@ function RecordCuttingEntryModal({
           colourImages={db.colourImages ?? {}}
           assignedColour={assignedColour}
           unitLaySize={form.laySize}
+          unitMeasure={entry.measure}
+          ownerLayGrid={entry.layMarkingGrid}
+          ownerColourLayAvgs={entry.colourLayAvgs}
           onUnitLaySizeChange={(nextSize) => setForm((prev) => ({ ...prev, laySize: nextSize }))}
           onChange={updateColours}
           onSaveColourImage={onSaveColourImage}

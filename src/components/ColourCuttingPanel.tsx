@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react'
 import { uid } from '../data/api'
 import { calcCuttingColourSummary, parseLaySizeRatios, summarizeColourCuttings, type PieceRow } from '../data/derived'
 import { num } from '../data/format'
-import type { CuttingColourEntry, CuttingColourRow, PieceType } from '../data/types'
+import type { CuttingColourEntry, CuttingColourRow, LayMarkingGridItem, PieceType } from '../data/types'
+import { formatLayMarkingGrid } from './LayMarkingGrid'
 import { FabricSwatch } from './shared'
 import { Badge, Button, Input } from './ui'
 
@@ -91,10 +92,6 @@ export function buildSampleFourColours(): CuttingColourEntry[] {
   ]
 }
 
-function isRowFilled(r: CuttingColourRow): boolean {
-  return (r.weightKg ?? 0) > 0 && Number(r.layQty) > 0
-}
-
 export function stripEmptyCuttingRows(entries: CuttingColourEntry[]): CuttingColourEntry[] {
   return entries.map((e) => {
     if (!e.rows || e.rows.length <= 1) return e
@@ -119,7 +116,7 @@ export function buildColourCuttingsFromPieces(
   for (const r of pieces) {
     const col = pieceColourOf(r) || assignedColour.trim() || 'Default'
     const key = col.toLowerCase()
-    const row = makeRollRow(r.takenQty, unitLaySize, '', r.piece.layQty != null ? String(r.piece.layQty) : '', {
+    const row = makeRollRow(r.takenQty, unitLaySize, '', '', {
       pieceId: r.piece.id,
       fabricName: pieceFabricNameOf(r),
       pieceType: r.piece.type,
@@ -166,6 +163,10 @@ export function ColourCuttingPanel({
   colourImages,
   assignedColour = '',
   unitLaySize = '',
+  unitMeasure = 'kg',
+  readOnlyOwnerValues = false,
+  ownerLayGrid,
+  ownerColourLayAvgs,
   onUnitLaySizeChange,
   onChange,
   onSaveColourImage,
@@ -175,13 +176,20 @@ export function ColourCuttingPanel({
   colourImages: Record<string, string>
   assignedColour?: string
   unitLaySize?: string
+  unitMeasure?: 'kg' | 'm'
+  readOnlyOwnerValues?: boolean
+  ownerLayGrid?: LayMarkingGridItem[]
+  ownerColourLayAvgs?: Record<string, string>
   onUnitLaySizeChange: (nextSize: string) => void
   onChange: (next: CuttingColourEntry[]) => void
   onSaveColourImage: (colour: string, url: string) => void
 }) {
   const [editingColourId, setEditingColourId] = useState<string | null>(null)
-
+  const unitLower = unitMeasure === 'm' ? 'm' : 'kg'
+  const unitUpper = unitMeasure === 'm' ? 'M' : 'KG'
+  const ownerGridStr = formatLayMarkingGrid(ownerLayGrid)
   const effectiveUnitLaySize = useMemo(() => {
+    if (ownerGridStr) return ownerGridStr
     if (unitLaySize.trim()) return unitLaySize
     for (const e of entries) {
       const firstRowSize = e.rows?.find((r) => r.laySize.trim())?.laySize.trim()
@@ -189,14 +197,43 @@ export function ColourCuttingPanel({
       if (e.laySize.trim()) return e.laySize.trim()
     }
     return ''
-  }, [unitLaySize, entries])
+  }, [ownerGridStr, unitLaySize, entries])
 
   const unitPiecesPerLay = useMemo(
     () => parseLaySizeRatios(effectiveUnitLaySize).reduce((s, r) => s + r.perLay, 0),
     [effectiveUnitLaySize],
   )
 
-  const combined = useMemo(() => summarizeColourCuttings(entries), [entries])
+  const resolveOwnerAvg = (colour: string): string => {
+    if (!ownerColourLayAvgs) return ''
+    const k = colour.trim().toLowerCase()
+    return ownerColourLayAvgs[k] || ownerColourLayAvgs.default || ''
+  }
+
+  /** Returns entry with owner-configured lay size / lay avg injected so live math & submit always use them. */
+  const withOwnerDefaults = (entry: CuttingColourEntry): CuttingColourEntry => {
+    const ownerAvg = resolveOwnerAvg(entry.colour)
+    const sizeVal = ownerGridStr || effectiveUnitLaySize || entry.laySize
+    const rows = getEntryRows(entry).map((r) => ({
+      ...r,
+      laySize: ownerGridStr || r.laySize || sizeVal,
+      layAvgKg: (readOnlyOwnerValues && ownerAvg) ? ownerAvg : (r.layAvgKg || ownerAvg || entry.layAvgKg),
+    }))
+    return {
+      ...entry,
+      rows,
+      laySize: sizeVal,
+      layAvgKg: (readOnlyOwnerValues && ownerAvg) ? ownerAvg : (entry.layAvgKg || ownerAvg),
+    }
+  }
+
+  const effectiveEntries = useMemo(
+    () => entries.map((e) => withOwnerDefaults(e)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [entries, ownerGridStr, effectiveUnitLaySize, ownerColourLayAvgs, readOnlyOwnerValues],
+  )
+
+  const combined = useMemo(() => summarizeColourCuttings(effectiveEntries), [effectiveEntries])
   const totalRollCount = useMemo(
     () =>
       entries.reduce((s, e) => {
@@ -232,32 +269,36 @@ export function ColourCuttingPanel({
     }
   }
 
+  const emitEntries = (next: CuttingColourEntry[]) => {
+    onChange(next.map((e) => withOwnerDefaults(e)))
+  }
+
   const handleUnitSizeInput = (nextSize: string) => {
     onUnitLaySizeChange(nextSize)
     if (entries.length > 0) {
-      onChange(entries.map((e) => syncLegacyFields(e, getEntryRows(e), nextSize)))
+      emitEntries(entries.map((e) => syncLegacyFields(e, getEntryRows(e), nextSize)))
     }
   }
 
   const addColour = () => {
     const defaultCol = entries.length === 0 && assignedColour.trim() ? assignedColour.trim() : `Colour ${entries.length + 1}`
-    onChange([...entries, makeColourGroup(defaultCol, [makeRollRow(0, effectiveUnitLaySize)])])
+    emitEntries([...entries, makeColourGroup(defaultCol, [makeRollRow(0, effectiveUnitLaySize)])])
   }
 
   const deleteColour = (id: string) => {
-    onChange(entries.filter((e) => e.id !== id))
+    emitEntries(entries.filter((e) => e.id !== id))
   }
 
   const updateColourName = (id: string, colour: string) => {
-    onChange(entries.map((e) => (e.id === id ? { ...e, colour } : e)))
+    emitEntries(entries.map((e) => (e.id === id ? { ...e, colour } : e)))
   }
 
   const addRollRow = (colourId: string) => {
     let newRowId = ''
-    onChange(
+    emitEntries(
       entries.map((e) => {
         if (e.id !== colourId) return e
-        const colAvg = e.layAvgKg || getEntryRows(e).find((r) => r.layAvgKg.trim())?.layAvgKg || ''
+        const colAvg = resolveOwnerAvg(e.colour) || e.layAvgKg || getEntryRows(e).find((r) => r.layAvgKg.trim())?.layAvgKg || ''
         const newRow = makeRollRow(0, effectiveUnitLaySize, colAvg)
         newRowId = newRow.id
         return syncLegacyFields(e, [...getEntryRows(e), newRow])
@@ -271,17 +312,13 @@ export function ColourCuttingPanel({
     rowId: string,
     patch: Partial<Pick<CuttingColourRow, 'weightKg' | 'pieceType' | 'laySize' | 'layAvgKg' | 'layQty'>>,
   ) => {
-    onChange(
+    emitEntries(
       entries.map((e) => {
         if (e.id !== colourId) return e
-        const colAvg = e.layAvgKg || getEntryRows(e).find((r) => r.layAvgKg.trim())?.layAvgKg || ''
+        const colAvg = resolveOwnerAvg(e.colour) || e.layAvgKg || getEntryRows(e).find((r) => r.layAvgKg.trim())?.layAvgKg || ''
         const rows = getEntryRows(e).map((r) =>
           r.id === rowId ? { ...r, laySize: r.laySize || effectiveUnitLaySize, layAvgKg: r.layAvgKg || colAvg, ...patch } : r,
         )
-        const last = rows[rows.length - 1]
-        if (last && last.id === rowId && isRowFilled(last)) {
-          rows.push(makeRollRow(0, effectiveUnitLaySize, colAvg))
-        }
         return syncLegacyFields(e, rows)
       }),
     )
@@ -289,13 +326,13 @@ export function ColourCuttingPanel({
 
   const updateColourLayAvg = (colourId: string, rawVal: string) => {
     const nextAvg = cleanDecimal(rawVal)
-    onChange(
+    emitEntries(
       entries.map((e) => (e.id === colourId ? syncLegacyFields(e, getEntryRows(e), undefined, nextAvg) : e)),
     )
   }
 
   const deleteRow = (colourId: string, rowId: string) => {
-    onChange(
+    emitEntries(
       entries.map((e) => {
         if (e.id !== colourId) return e
         const filtered = getEntryRows(e).filter((r) => r.id !== rowId)
@@ -322,16 +359,23 @@ export function ColourCuttingPanel({
           <span className="text-xs font-bold text-slate-900">Fabric Roll Details ({totalRollCount})</span>
           <span className="text-slate-300">|</span>
           <label htmlFor="unit-lay-size" className="text-xs font-semibold text-slate-600">
-            Lay Marking Size:
+            Lay Marking QTY (Owner):
           </label>
-          <input
-            id="unit-lay-size"
-            type="text"
-            value={effectiveUnitLaySize}
-            onChange={(e) => handleUnitSizeInput(e.target.value)}
-            placeholder="M/3, L/3, XL/3, 2XL/3"
-            className="h-7 w-52 rounded border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-          />
+          {readOnlyOwnerValues && ownerGridStr ? (
+            <span className="rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-xs font-bold text-indigo-800">
+              {ownerGridStr} 🔒
+            </span>
+          ) : (
+            <input
+              id="unit-lay-size"
+              type="text"
+              readOnly={readOnlyOwnerValues}
+              value={effectiveUnitLaySize}
+              onChange={(e) => handleUnitSizeInput(e.target.value)}
+              placeholder="e.g. M/3, L/3, XL/3"
+              className="h-7 w-52 rounded border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 read-only:bg-slate-100 read-only:text-slate-700"
+            />
+          )}
           {unitPiecesPerLay > 0 && (
             <Badge tone="indigo">{unitPiecesPerLay} pcs/lay</Badge>
           )}
@@ -380,7 +424,7 @@ export function ColourCuttingPanel({
         </div>
       ) : (
         <div className="space-y-2.5">
-          {entries.map((entry, gIdx) => {
+          {effectiveEntries.map((entry, gIdx) => {
             const sum = calcCuttingColourSummary(entry)
             const rawRows = getEntryRows(entry)
             const imgKey = entry.colour.trim().toLowerCase()
@@ -452,33 +496,44 @@ export function ColourCuttingPanel({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <label htmlFor={`col-avg-${entry.id}`} className="text-[11px] font-semibold text-slate-600">
-                      Lay Avg (kg):
-                    </label>
-                    <input
-                      id={`col-avg-${entry.id}`}
-                      type="text"
-                      inputMode="decimal"
-                      value={entry.layAvgKg || rawRows.find((r) => r.layAvgKg.trim())?.layAvgKg || ''}
-                      placeholder="0.00"
-                      className="h-7 w-20 rounded border border-slate-300 bg-white px-2 text-right text-xs font-bold tabular-nums text-slate-900 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-                      onChange={(e) => updateColourLayAvg(entry.id, e.target.value)}
-                    />
+                    {(() => {
+                      const colKey = entry.colour.trim().toLowerCase()
+                      const ownerAvg = ownerColourLayAvgs?.[colKey] || ownerColourLayAvgs?.default || ''
+                      const avgLocked = readOnlyOwnerValues && Boolean(ownerAvg)
+                      const shownAvg = avgLocked ? ownerAvg : (entry.layAvgKg || rawRows.find((r) => r.layAvgKg.trim())?.layAvgKg || '')
+                      return (
+                        <>
+                          <label htmlFor={`col-avg-${entry.id}`} className="text-[11px] font-semibold text-slate-600">
+                            Lay Marking AVG ({unitLower}){avgLocked ? ' 🔒' : ''}:
+                          </label>
+                          <input
+                            id={`col-avg-${entry.id}`}
+                            type="text"
+                            inputMode="decimal"
+                            readOnly={avgLocked}
+                            value={shownAvg}
+                            placeholder="0.00"
+                            className="h-7 w-20 rounded border border-slate-300 bg-white px-2 text-right text-xs font-bold tabular-nums text-slate-900 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 read-only:border-indigo-200 read-only:bg-indigo-50 read-only:text-indigo-800"
+                            onChange={(e) => !avgLocked && updateColourLayAvg(entry.id, e.target.value)}
+                          />
+                        </>
+                      )
+                    })()}
                     <div
                       className="inline-flex rounded border border-slate-200 bg-white p-0.5 text-[10px] font-semibold"
-                      title="Treat remaining fabric after cutting as Wastage (shown in with-wastage cost) or Reusable leftover (returnable to stock)"
+                      title="Treat remaining fabric after cutting as Reusable End Bits (returnable / reusable) or Scrap Wastage"
                     >
                       {(
                         [
-                          ['wastage', 'Wastage'],
-                          ['balance', 'Reusable'],
+                          ['balance', 'End Bits'],
+                          ['wastage', 'Scrap'],
                         ] as const
                       ).map(([mode, label]) => (
                         <button
                           key={mode}
                           type="button"
                           onClick={() =>
-                            onChange(entries.map((e) => (e.id === entry.id ? { ...e, balanceDisposition: mode } : e)))
+                            emitEntries(entries.map((e) => (e.id === entry.id ? { ...e, balanceDisposition: mode } : e)))
                           }
                           className={`rounded px-1.5 py-0.5 transition ${
                             (entry.balanceDisposition ?? 'wastage') === mode
@@ -493,7 +548,7 @@ export function ColourCuttingPanel({
                       ))}
                     </div>
                     <span className="rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-bold tabular-nums text-emerald-700">
-                      {sum.totalFabricWeight.toFixed(3)} KG
+                      {sum.totalFabricWeight.toFixed(3)} {unitUpper}
                     </span>
                     <Button
                       type="button"
@@ -521,73 +576,74 @@ export function ColourCuttingPanel({
                   </div>
                 )}
 
-                {/* Compact Wide Bordered Table (Lay Size & Lay Avg given once above, not repeated per roll) */}
+                {/* 8 Required Columns in Exact Order:
+                    1. Roll Weight | 2. Lay Marking QTY | 3. Lay Marking AVG | 4. 1 Pc Avg
+                    5. Lay QTY | 6. Cutting Quantity | 7. Consumed Fabric | 8. Balance */}
                 <div className="overflow-x-auto rounded border border-slate-300 bg-white">
                   <table className="w-full border-collapse text-left text-[11px]">
                     <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-600">
                       <tr className="border-b border-slate-300">
-                        <th className="w-12 whitespace-nowrap border-r border-slate-200 px-2 py-1.5 font-semibold">Roll</th>
-                        <th className="min-w-44 whitespace-nowrap border-r border-slate-200 px-2 py-1.5 font-semibold">Fabric / Type</th>
-                        <th className="w-22 whitespace-nowrap border-r border-slate-300 px-2 py-1.5 text-right font-semibold">Weight (kg)</th>
+                        <th className="min-w-36 whitespace-nowrap border-r border-slate-300 px-2 py-1.5 text-right font-semibold">Roll Weight ({unitLower})</th>
+                        <th className="min-w-28 whitespace-nowrap border-r border-slate-200 px-2 py-1.5 font-semibold">Lay Marking QTY</th>
+                        <th className="w-24 whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right font-semibold">Lay Marking AVG</th>
+                        <th className="w-20 whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right font-semibold">1 Pc Avg</th>
                         <th className="w-20 whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right font-semibold">Lay QTY</th>
-                        <th className="w-22 whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right font-semibold">1-Pc Avg</th>
-                        <th className="w-22 whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right font-semibold">Prod Qty</th>
-                        <th className="w-24 whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right font-semibold">Consumed</th>
-                        <th className="w-24 whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right font-semibold">Wastage</th>
+                        <th className="w-24 whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right font-semibold">Cutting Quantity</th>
+                        <th className="w-24 whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right font-semibold">Consumed Fabric</th>
+                        <th className="w-28 whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right font-semibold">Balance</th>
                         <th className="w-6 px-0.5 py-1.5 text-center" aria-label="Delete" />
                       </tr>
                     </thead>
                     <tbody>
                       {rawRows.map((row, rIdx) => {
                         const calc = sum.rows[rIdx]
+                        const colKey = entry.colour.trim().toLowerCase()
+                        const ownerAvg = ownerColourLayAvgs?.[colKey] || ownerColourLayAvgs?.default || ''
+                        const rowAvgDisplay = ownerAvg || row.layAvgKg || entry.layAvgKg || '—'
+                        const rowLayMarkDisplay = ownerGridStr || row.laySize || effectiveUnitLaySize || '—'
                         const onEnterLast = (e: React.KeyboardEvent<HTMLInputElement>) => {
                           if (e.key === 'Enter' && rIdx === rawRows.length - 1 && ((row.weightKg ?? 0) > 0 || row.layQty.trim() !== '')) {
                             e.preventDefault()
                             addRollRow(entry.id)
                           }
                         }
-                        const fabSummary = row.fabricName
-                          ? `${row.fabricName} · ${row.pieceType || 'Roll'}${row.inwardNo ? ` · ${row.inwardNo}` : ''}`
-                          : ''
+                        const balMode = (entry.balanceDisposition ?? 'wastage') === 'balance' ? 'End Bit' : 'Scrap'
                         return (
                           <tr key={row.id} className="border-b border-slate-200 hover:bg-slate-50/50">
-                            <td className="whitespace-nowrap border-r border-slate-200 px-2 py-0.5 font-semibold text-slate-500">
-                              Roll {rIdx + 1}
-                            </td>
-                            <td className="max-w-72 border-r border-slate-200 p-0 text-slate-800">
-                              {row.fabricName ? (
-                                <div className="truncate whitespace-nowrap px-2 py-1 text-[11px]" title={fabSummary}>
-                                  <span className="font-medium text-slate-900">{row.fabricName}</span>
-                                  <span className="text-slate-500"> · {row.pieceType || 'Roll'}</span>
-                                  {row.inwardNo && <span className="text-slate-400"> · {row.inwardNo}</span>}
-                                </div>
-                              ) : (
-                                <select
-                                  value={row.pieceType ?? 'Roll'}
-                                  onChange={(e) => updateRow(entry.id, row.id, { pieceType: e.target.value as PieceType })}
-                                  className="h-7 w-full border-0 bg-transparent px-1.5 text-[11px] font-medium text-slate-700 outline-none focus:bg-indigo-50/40"
-                                >
-                                  <option value="Roll">Roll</option>
-                                  <option value="Lump">Lump</option>
-                                </select>
-                              )}
-                            </td>
                             <td className="border-r border-slate-300 p-0">
-                              <input
-                                id={`roll-wt-${row.id}`}
-                                type="text"
-                                inputMode="decimal"
-                                value={row.weightKg ? String(row.weightKg) : ''}
-                                placeholder="0.000"
-                                className="h-7 w-full border-0 bg-transparent px-2 text-right text-[11px] font-bold tabular-nums text-slate-900 outline-none focus:bg-indigo-50/40 focus:ring-1 focus:ring-inset focus:ring-indigo-500"
-                                onChange={(e) => {
-                                  const v = cleanDecimal(e.target.value)
-                                  updateRow(entry.id, row.id, {
-                                    weightKg: v.trim() === '' ? 0 : Math.max(0, Number(v) || 0),
-                                  })
-                                }}
-                                onKeyDown={onEnterLast}
-                              />
+                              <div className="flex items-center justify-between gap-1 px-1.5">
+                                <span className="truncate text-[10px] font-medium text-slate-500" title={row.fabricName ? `${row.fabricName} · ${row.inwardNo ?? ''}` : `Roll ${rIdx + 1}`}>
+                                  R{rIdx + 1}{row.fabricName ? ` · ${row.pieceType || 'Roll'}` : ''}
+                                </span>
+                                <input
+                                  id={`roll-wt-${row.id}`}
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={row.weightKg ? String(row.weightKg) : ''}
+                                  placeholder="0.000"
+                                  className="h-7 w-20 border-0 bg-transparent px-1 text-right text-[11px] font-bold tabular-nums text-slate-900 outline-none focus:bg-indigo-50/40 focus:ring-1 focus:ring-inset focus:ring-indigo-500"
+                                  onChange={(e) => {
+                                    const v = cleanDecimal(e.target.value)
+                                    updateRow(entry.id, row.id, {
+                                      weightKg: v.trim() === '' ? 0 : Math.max(0, Number(v) || 0),
+                                    })
+                                  }}
+                                  onKeyDown={onEnterLast}
+                                />
+                              </div>
+                            </td>
+                            <td className="whitespace-nowrap border-r border-slate-200 bg-slate-50/40 px-2 py-0.5 text-[10px] font-semibold text-slate-700" title="Owner-configured lay marking size quantities">
+                              {rowLayMarkDisplay}
+                            </td>
+                            <td className="whitespace-nowrap border-r border-slate-200 bg-slate-50/40 px-2 py-0.5 text-right font-semibold tabular-nums text-indigo-800" title="Owner-entered lay marking average">
+                              {rowAvgDisplay}
+                            </td>
+                            <td className="whitespace-nowrap border-r border-slate-200 px-2 py-0.5 text-right font-semibold tabular-nums text-indigo-700">
+                              {calc && calc.hasLayAvg && calc.prodQty > 0
+                                ? unitMeasure === 'm'
+                                  ? `${calc.onePieceAvgKg.toFixed(3)} m`
+                                  : `${calc.onePieceAvgGrams.toFixed(2)} g`
+                                : '—'}
                             </td>
                             <td className="border-r border-slate-200 p-0">
                               <input
@@ -601,29 +657,26 @@ export function ColourCuttingPanel({
                                 onKeyDown={onEnterLast}
                               />
                             </td>
-                            <td className="whitespace-nowrap border-r border-slate-200 px-2 py-0.5 text-right font-semibold tabular-nums text-indigo-700">
-                              {calc && calc.hasLayAvg && calc.prodQty > 0
-                                ? `${calc.onePieceAvgGrams.toFixed(2)} g`
-                                : '—'}
-                            </td>
                             <td className="whitespace-nowrap border-r border-slate-200 px-2 py-0.5 text-right font-bold tabular-nums text-slate-900">
                               {calc && calc.prodQty > 0 ? `${num(calc.prodQty)} pcs` : '—'}
                             </td>
                             <td className="whitespace-nowrap border-r border-slate-200 px-2 py-0.5 text-right font-semibold tabular-nums text-slate-900">
-                              {calc && calc.hasLayAvg && calc.consumedQty > 0 ? `${calc.consumedQty.toFixed(3)} kg` : '—'}
+                              {calc && calc.hasLayAvg && calc.consumedQty > 0 ? `${calc.consumedQty.toFixed(3)} ${unitLower}` : '—'}
                             </td>
                             <td
                               className={`whitespace-nowrap border-r border-slate-200 px-2 py-0.5 text-right font-semibold tabular-nums ${
                                 !calc || !calc.hasLayAvg || !(calc.consumedQty > 0)
                                   ? 'text-slate-400'
                                   : calc.wastageKg < 0
-                                    ? 'text-amber-700'
-                                    : 'text-emerald-700'
+                                    ? 'text-red-600'
+                                    : (entry.balanceDisposition ?? 'wastage') === 'balance'
+                                      ? 'text-emerald-700'
+                                      : 'text-amber-700'
                               }`}
                             >
                               {!calc || !calc.hasLayAvg || !(calc.consumedQty > 0)
                                 ? '—'
-                                : `${calc.wastageKg.toFixed(3)} kg`}
+                                : `${calc.wastageKg.toFixed(3)} ${unitLower} (${balMode})`}
                             </td>
                             <td className="px-1 py-0.5 text-center">
                               <button
@@ -641,33 +694,37 @@ export function ColourCuttingPanel({
                     </tbody>
                     <tfoot className="border-t border-slate-300 bg-slate-50 font-bold text-slate-900">
                       <tr>
-                        <td className="border-r border-slate-200 px-2 py-1.5" colSpan={2}>
-                          Total ({sum.colour})
-                          {sum.piecesPerLay > 0 && (
-                            <span className="ml-2 text-[10px] font-medium text-slate-500">· {sum.piecesPerLay} pcs/lay</span>
-                          )}
-                        </td>
                         <td className="whitespace-nowrap border-r border-slate-300 px-2 py-1.5 text-right tabular-nums text-emerald-700">
-                          {sum.totalFabricWeight.toFixed(3)} KG
+                          {sum.totalFabricWeight.toFixed(3)} {unitUpper}
+                        </td>
+                        <td className="border-r border-slate-200 px-2 py-1.5 text-[10px] font-medium text-slate-600">
+                          {sum.colour}{sum.piecesPerLay > 0 ? ` · ${sum.piecesPerLay}/lay` : ''}
+                        </td>
+                        <td className="whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right tabular-nums text-indigo-800">
+                          {sum.hasLayAvg ? sum.layAvgKg.toFixed(2) : '—'}
+                        </td>
+                        <td className="whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right tabular-nums text-indigo-700">
+                          {sum.onePieceAvgGrams > 0
+                            ? unitMeasure === 'm'
+                              ? `${sum.onePieceAvgKg.toFixed(3)} m`
+                              : `${sum.onePieceAvgGrams.toFixed(2)} g`
+                            : '—'}
                         </td>
                         <td className="whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right tabular-nums">
                           {sum.layQty > 0 ? num(sum.layQty) : '—'}
-                        </td>
-                        <td className="whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right tabular-nums text-indigo-700">
-                          {sum.onePieceAvgGrams > 0 ? `${sum.onePieceAvgGrams.toFixed(2)} g` : '—'}
                         </td>
                         <td className="whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right tabular-nums">
                           {sum.prodQty > 0 ? `${num(sum.prodQty)} pcs` : '—'}
                         </td>
                         <td className={`whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right tabular-nums ${sum.exceedsFabric ? 'text-red-600' : ''}`}>
-                          {sum.consumedQty > 0 ? `${sum.consumedQty.toFixed(3)} kg` : '—'}
+                          {sum.consumedQty > 0 ? `${sum.consumedQty.toFixed(3)} ${unitLower}` : '—'}
                         </td>
                         <td className={`whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right tabular-nums ${sum.exceedsFabric ? 'text-red-600' : 'text-emerald-700'}`}>
                           {!(sum.consumedQty > 0)
                             ? '—'
                             : sum.exceedsFabric
-                              ? `-${Math.abs(sum.rawBalanceDiff).toFixed(3)} kg`
-                              : `${sum.balanceOrWastage.toFixed(3)} kg`}
+                              ? `-${Math.abs(sum.rawBalanceDiff).toFixed(3)} ${unitLower}`
+                              : `${sum.balanceOrWastage.toFixed(3)} ${unitLower}`}
                         </td>
                         <td className="px-1 py-1.5" />
                       </tr>
@@ -682,15 +739,15 @@ export function ColourCuttingPanel({
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-bold">
               <span>
-                Overall KG: <span className="text-emerald-700">{combined.totalFabricWeight.toFixed(3)} KG</span>
+                Overall {unitUpper}: <span className="text-emerald-700">{combined.totalFabricWeight.toFixed(3)} {unitUpper}</span>
               </span>
               <span className="text-slate-700">Lay QTY: {num(combined.totalLayQty)}</span>
               <span className="text-indigo-700">
-                1-Pc Avg: {combined.overallOnePieceGrams > 0 ? `${combined.overallOnePieceGrams.toFixed(2)} grams` : '—'}
+                1-Pc Avg: {combined.overallOnePieceGrams > 0 ? (unitMeasure === 'm' ? `${combined.overallOnePieceKg.toFixed(3)} m` : `${combined.overallOnePieceGrams.toFixed(2)} g`) : '—'}
               </span>
-              <span className="text-slate-900">Production Qty: {num(combined.totalProdQty)} pieces</span>
-              <span className="text-slate-900">Consumed: {combined.totalConsumedQty.toFixed(3)} kg</span>
-              <span className="text-emerald-700">Wastage / Bal: {combined.totalBalanceWastage.toFixed(3)} kg</span>
+              <span className="text-slate-900">Cutting Quantity: {num(combined.totalProdQty)} pieces</span>
+              <span className="text-slate-900">Consumed: {combined.totalConsumedQty.toFixed(3)} {unitLower}</span>
+              <span className="text-emerald-700">Balance (End Bits / Scrap): {combined.totalBalanceWastage.toFixed(3)} {unitLower}</span>
             </div>
             {combined.anyExceedsFabric && <Badge tone="red">Check over-consumption warning</Badge>}
           </div>

@@ -11,6 +11,7 @@ import {
   type ChargesDraft,
 } from '../../components/Controls'
 import { SendModal } from '../../components/OwnerModals'
+import { LayMarkingGrid } from '../../components/LayMarkingGrid'
 import { TotalsStrip } from '../../components/ProductionParts'
 import { BackLink, FabricSwatch } from '../../components/shared'
 import { ActionBar, Badge, Button, Card, Combo, cx, EmptyState, Field, Input, NumInput, PageTitle, Segmented, Select, UnitTag, useRun } from '../../components/ui'
@@ -40,7 +41,7 @@ import {
 } from '../../data/derived'
 import { fmtDate, measureName, money, num, num3, qty, round2, toNum } from '../../data/format'
 import { useData } from '../../data/store'
-import type { CustomField, Inward, ManufacturingMethod, Measure, Piece, PieceType, ProcessChargeConfig, ProductionType, StyleDetails, UnitId } from '../../data/types'
+import type { CustomField, Inward, LayMarkingGridItem, ManufacturingMethod, Measure, Piece, PieceType, ProcessChargeConfig, ProductionType, StyleDetails, UnitId } from '../../data/types'
 
 interface DraftCuttingEntry {
   id: string
@@ -59,6 +60,10 @@ interface DraftCuttingEntry {
   bom: BomDraft[]
   charges: ChargesDraft
   processCharges: ProcessChargeConfig[]
+  layMarkingGrid: LayMarkingGridItem[]
+  colourLayAvgs: Record<string, string>
+  assignedMaster: string
+  ownerInstructions: string
 }
 
 const emptyDraftStyle = (): StyleDetails => ({
@@ -201,6 +206,10 @@ export default function ProductionNew() {
       bom: [],
       charges: toChargesDraft(emptyCharges()),
       processCharges: emptyProcessCharges(),
+      layMarkingGrid: [],
+      colourLayAvgs: {},
+      assignedMaster: '',
+      ownerInstructions: '',
     }
   }
 
@@ -694,18 +703,32 @@ export default function ProductionNew() {
 
     let made: { id: string; no: string; miId: string } | null = null
     const ok = run(() => {
-      const cuttingEntries = drafts.map((d) => ({
-        name: d.name,
-        productionType: d.productionType,
-        manufacturingMethod: d.manufacturingMethod,
-        colour: d.style.colour?.trim(),
-        measure: d.measure,
-        takes: resolveDraftTakes(d).map((s) => ({ inwardId: s.inward.id, pieceId: s.piece.id, qty: s.takeQty })),
-        style: { ...d.style, styleName: d.style.styleName.trim(), styleId: d.style.styleId.trim() },
-        bom: fromBomDraft(d.bom),
-        charges: fromChargesDraft(d.charges),
-        processCharges: d.processCharges,
-      }))
+      const cuttingEntries = drafts.map((d) => {
+        const takeRows = resolveDraftTakes(d)
+        const pickedCols = [
+          ...new Set([
+            ...takeRows.map((tr) => pieceColour(tr.inward, tr.piece).trim()).filter(Boolean),
+            ...(d.style.colour ? [d.style.colour.trim()] : []),
+          ]),
+        ]
+        return {
+          name: d.name,
+          productionType: d.productionType,
+          manufacturingMethod: d.manufacturingMethod,
+          colour: d.style.colour?.trim() || pickedCols[0],
+          colours: pickedCols,
+          measure: d.measure,
+          takes: takeRows.map((s) => ({ inwardId: s.inward.id, pieceId: s.piece.id, qty: s.takeQty })),
+          style: { ...d.style, styleName: d.style.styleName.trim(), styleId: d.style.styleId.trim() },
+          bom: fromBomDraft(d.bom),
+          charges: fromChargesDraft(d.charges),
+          processCharges: d.processCharges,
+          layMarkingGrid: d.layMarkingGrid,
+          colourLayAvgs: d.colourLayAvgs,
+          assignedMaster: d.assignedMaster.trim() || undefined,
+          ownerInstructions: d.ownerInstructions.trim() || undefined,
+        }
+      })
       const p = createProduction({
         no: prodNo.trim() || undefined,
         units,
@@ -1525,6 +1548,84 @@ export default function ProductionNew() {
               <Button variant="secondary" full className="border-dashed" onClick={addProdCustomField}>
                 + Add field
               </Button>
+            </div>
+          </Card>
+
+          <Card title={`Lay Marking Sizes, Averages & Cutting Master (${active.name})`}>
+            <div className="space-y-4">
+              <div>
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                    Lay Marking Size Grid (Owner Input)
+                  </span>
+                  <span className="text-[11px] text-slate-500">Top row: Size · Bottom row: Qty (locked for Cutting Master)</span>
+                </div>
+                <LayMarkingGrid
+                  value={active.layMarkingGrid}
+                  onChange={(next) => patchActive({ layMarkingGrid: next })}
+                />
+              </div>
+
+              {(() => {
+                const takeCols = [
+                  ...new Set([
+                    ...resolveDraftTakes(active).map((tr) => pieceColour(tr.inward, tr.piece).trim()).filter(Boolean),
+                    ...(active.style.colour?.trim() ? [active.style.colour.trim()] : []),
+                  ]),
+                ]
+                const cols = takeCols.length > 0 ? takeCols : ['Default']
+                const unitLbl = active.measure === 'm' ? 'm' : 'kg'
+                return (
+                  <div>
+                    <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600">
+                      Lay Marking Average by Colour (Owner Input — locked for Cutting Master)
+                    </span>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      {cols.map((col) => {
+                        const k = col.toLowerCase()
+                        return (
+                          <Field key={k} label={`${col} Lay Avg (${unitLbl})`}>
+                            <NumInput
+                              value={active.colourLayAvgs[k] ?? ''}
+                              placeholder="e.g. 3.20"
+                              onValue={(v) =>
+                                patchActive((cur) => ({
+                                  ...cur,
+                                  colourLayAvgs: { ...cur.colourLayAvgs, [k]: v },
+                                }))
+                              }
+                            />
+                          </Field>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )
+              })()}
+
+              <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2">
+                <Field label="Assign Cutting Master (1 person)">
+                  <Combo
+                    value={active.assignedMaster}
+                    options={withUsed(
+                      [],
+                      [
+                        ...(db.masters?.jobUnits ?? []).map((j) => j.workerName),
+                        ...db.productions.flatMap((pr) => (pr.cuttingEntries ?? []).map((ce) => ce.assignedMaster)),
+                      ],
+                    )}
+                    placeholder="e.g. Ramesh / Mahesh / Suresh"
+                    onValue={(v) => patchActive({ assignedMaster: v })}
+                  />
+                </Field>
+                <Field label="Owner Instructions">
+                  <Input
+                    value={active.ownerInstructions}
+                    placeholder="Instructions shown to Cutting Master & Job Card"
+                    onChange={(e) => patchActive({ ownerInstructions: e.target.value })}
+                  />
+                </Field>
+              </div>
             </div>
           </Card>
         </div>

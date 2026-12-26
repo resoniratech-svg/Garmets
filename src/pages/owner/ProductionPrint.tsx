@@ -201,11 +201,11 @@ export function ProductionSheetPrint() {
               <td className={`${PRINT_CELL} text-right font-semibold`}>{qty(raw.issued, p.measure)}</td>
             </tr>
             <tr>
-              <td className={PRINT_CELL}>Consumed</td>
+              <td className={PRINT_CELL}>Consumed Fabric</td>
               <td className={`${PRINT_CELL} text-right`}>{qty(raw.consumed, p.measure)}</td>
             </tr>
             <tr>
-              <td className={PRINT_CELL}>Wastage</td>
+              <td className={PRINT_CELL}>Balance</td>
               <td className={`${PRINT_CELL} text-right`}>
                 {qty(raw.wastage, p.measure)} ({num(raw.wastagePct)}%)
               </td>
@@ -271,7 +271,7 @@ export function ProductionSheetPrint() {
             <th className={`${PRINT_CELL} text-left font-bold`}>Done By</th>
             <th className={`${PRINT_CELL} text-left font-bold`}>Status</th>
             <th className={`${PRINT_CELL} text-right font-bold`}>Issued</th>
-            <th className={`${PRINT_CELL} text-right font-bold`}>Prod Qty</th>
+            <th className={`${PRINT_CELL} text-right font-bold`}>Cutting Quantity</th>
           </tr>
         </thead>
         <tbody>

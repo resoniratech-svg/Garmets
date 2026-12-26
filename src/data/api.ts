@@ -28,20 +28,28 @@ import {
 } from './derived'
 import { finYear, nowStamp, num, round2, todayISO, toNum } from './format'
 import type {
+  AssignmentHistoryItem,
   BomRow,
   BomTemplate,
   ChargeBasis,
   ChargeKey,
   Charges,
+  ConditionalRoute,
   CustomField,
   CustomerMaster,
   CuttingEntry,
+  CuttingMasterStatus,
+  CuttingSizePlanItem,
   DB,
+  DepartmentAssignment,
+  DepartmentStatus,
   DoneBy,
+  EndBitsSource,
   FabricMaster,
   Inward,
   InwardFabric,
   JobUnitMaster,
+  LayMarkingGridItem,
   ManufacturingMethod,
   MastersData,
   Measure,
@@ -112,6 +120,7 @@ export function addInward(db: DB, input: InwardInput): Inward {
       ...(f.colour?.trim() ? { colour: f.colour.trim() } : {}),
       ...(f.gsm?.trim() ? { gsm: f.gsm.trim() } : {}),
       ...(f.width?.trim() ? { width: f.width.trim() } : {}),
+      ...(f.image ? { image: f.image } : {}),
     }))
     .filter((f) => f.name)
   if (fabrics.length === 0) throw new Error('Add at least one fabric')
@@ -189,6 +198,7 @@ export function updateInward(db: DB, id: string, input: InwardInput): Inward {
       ...(f.colour?.trim() ? { colour: f.colour.trim() } : {}),
       ...(f.gsm?.trim() ? { gsm: f.gsm.trim() } : {}),
       ...(f.width?.trim() ? { width: f.width.trim() } : {}),
+      ...(f.image ? { image: f.image } : {}),
     }))
     .filter((f) => f.name)
   if (fabrics.length === 0) throw new Error('Add at least one fabric')
@@ -273,6 +283,18 @@ export interface CuttingEntryInput {
   productionType?: ProductionType
   manufacturingMethod?: ManufacturingMethod
   colour?: string
+  productCategory?: string
+  productType?: string
+  colours?: string[]
+  sizePlan?: CuttingSizePlanItem[]
+  layMarkingGrid?: LayMarkingGridItem[]
+  colourLayAvgs?: Record<string, string>
+  assignedMaster?: string
+  ownerInstructions?: string
+  applicableUnits?: UnitId[]
+  status?: CuttingMasterStatus
+  isEndBitsTask?: boolean
+  endBitsSource?: EndBitsSource
   takes: { inwardId: string; pieceId: string; qty: number }[]
   style: StyleDetails
   bom: (Omit<BomRow, 'id'> & { id?: string })[]
@@ -344,6 +366,21 @@ function buildCuttingEntry(
     throw new Error(`Enter the style name for ${input.name?.trim() || `Cut #${index + 1}`}`)
   }
   const processCharges = normalizeProcessCharges(input.processCharges, input.charges, input.measure)
+  const master = input.assignedMaster?.trim() || undefined
+  const cleanGrid = (input.layMarkingGrid ?? [])
+    .map((g) => ({ id: g.id || uid(), size: g.size.trim(), qty: Math.max(0, Number(g.qty) || 0) }))
+    .filter((g) => g.size)
+  const cleanSizePlan = (input.sizePlan ?? [])
+    .map((s) => ({ id: s.id || uid(), label: s.label.trim(), qty: Math.max(0, Number(s.qty) || 0) }))
+    .filter((s) => s.label)
+  const cleanColours = (input.colours ?? []).map((c) => c.trim()).filter(Boolean)
+  const cleanAvgs: Record<string, string> = {}
+  for (const [k, v] of Object.entries(input.colourLayAvgs ?? {})) {
+    if (k.trim() && String(v).trim()) cleanAvgs[k.trim().toLowerCase()] = String(v).trim()
+  }
+  const initialHistory: AssignmentHistoryItem[] = master
+    ? [{ id: uid(), at: nowStamp(), to: master, department: 'cutting', note: 'Initial assignment' }]
+    : []
   return {
     id: input.id || uid(),
     name: input.name?.trim() || `Cut #${index + 1}`,
@@ -363,6 +400,18 @@ function buildCuttingEntry(
       ...(input.style.hiddenFields?.length ? { hiddenFields: input.style.hiddenFields } : {}),
       ...(normalizeCustomFields(input.style.customFields) ? { customFields: normalizeCustomFields(input.style.customFields) } : {}),
     },
+    ...(input.productCategory?.trim() ? { productCategory: input.productCategory.trim() } : {}),
+    ...(input.productType?.trim() ? { productType: input.productType.trim() } : {}),
+    ...(cleanColours.length > 0 ? { colours: cleanColours } : {}),
+    ...(cleanSizePlan.length > 0 ? { sizePlan: cleanSizePlan } : {}),
+    ...(cleanGrid.length > 0 ? { layMarkingGrid: cleanGrid } : {}),
+    ...(Object.keys(cleanAvgs).length > 0 ? { colourLayAvgs: cleanAvgs } : {}),
+    ...(master ? { assignedMaster: master, assignmentHistory: initialHistory } : {}),
+    ...(input.ownerInstructions?.trim() ? { ownerInstructions: input.ownerInstructions.trim() } : {}),
+    ...(input.applicableUnits?.length ? { applicableUnits: input.applicableUnits } : {}),
+    ...(input.isEndBitsTask ? { isEndBitsTask: true } : {}),
+    ...(input.endBitsSource ? { endBitsSource: input.endBitsSource } : {}),
+    status: input.status ?? (master ? 'assigned' : 'draft'),
     bom: normalizeBom(input.bom),
     charges: syncFlatCharges(input.charges, processCharges),
     ...(processCharges !== undefined ? { processCharges } : {}),
@@ -523,7 +572,25 @@ export function updateCuttingEntry(db: DB, productionId: string, entryId: string
   updated.cuttingStatus = existing.cuttingStatus
   updated.cuttingSubmittedAt = existing.cuttingSubmittedAt
   updated.cuttingConfirmedAt = existing.cuttingConfirmedAt
+  updated.cuttingNotes = existing.cuttingNotes
   updated.balanceReturns = existing.balanceReturns
+  updated.departmentAssignments = existing.departmentAssignments
+  updated.conditionalRoutes = existing.conditionalRoutes
+  updated.isEndBitsTask = existing.isEndBitsTask ?? updated.isEndBitsTask
+  updated.endBitsSource = existing.endBitsSource ?? updated.endBitsSource
+  const prevMaster = existing.assignedMaster?.trim()
+  const nextMaster = input.assignedMaster?.trim()
+  if (nextMaster && nextMaster !== prevMaster) {
+    updated.assignmentHistory = [
+      ...(existing.assignmentHistory ?? []),
+      { id: uid(), at: nowStamp(), from: prevMaster, to: nextMaster, department: 'cutting', note: prevMaster ? 'Reassigned during edit' : 'Assigned during edit' },
+    ]
+  } else {
+    updated.assignmentHistory = existing.assignmentHistory
+  }
+  if (!input.status && existing.status && existing.status !== 'draft') {
+    updated.status = existing.status
+  }
 
   releasePieceTakes(db, existing.takes, p.id)
   applyPieceDeductions(resolved, p.id)
@@ -723,11 +790,11 @@ export function receive(db: DB, productionId: string, unit: UnitId) {
   step.receivedAt = nowStamp()
 }
 
-/** Packed grid total must equal Production QTY */
+/** Packed grid total must equal Cutting Quantity */
 export function checkPackedGrid(grid: PackedCell[], prodQty: string) {
   const total = gridTotal(grid)
   const want = Number(prodQty) || 0
-  if (round2(total) !== round2(want)) throw new Error(`Colour & size total ${num(total)} ≠ Production QTY ${num(want)}`)
+  if (round2(total) !== round2(want)) throw new Error(`Colour & size total ${num(total)} ≠ Cutting Quantity ${num(want)}`)
 }
 
 export function submitWork(
@@ -740,7 +807,7 @@ export function submitWork(
 ) {
   const { p, step } = unitStep(db, productionId, unit)
   if (step.status !== 'received') throw new Error('Receive the production first')
-  if (!form.prodQty.trim()) throw new Error('Production QTY is required')
+  if (!form.prodQty.trim()) throw new Error('Cutting Quantity is required')
   const goodQty = Number(form.prodQty) || 0
   const rejectedQty = Number(form.rejectedQty ?? '') || 0
   const receivedQty = Number(form.receivedQty ?? '') || step.issuedQty || 0
@@ -1530,4 +1597,368 @@ export function saveBomTemplate(db: DB, input: Omit<BomTemplate, 'id'>, id?: str
 export function deleteBomTemplate(db: DB, id: string) {
   const m = getMasters(db)
   m.boms = m.boms.filter((b) => b.id !== id)
+}
+
+/* ==================== Cutting Assignments, End Bits & Downstream Routing ==================== */
+
+function ensureCuttingEntriesArray(p: Production): CuttingEntry[] {
+  if (!p.cuttingEntries || p.cuttingEntries.length === 0) {
+    p.cuttingEntries = cuttingEntriesOf(p).map((e) => ({ ...e, id: e.id.startsWith('legacy_') ? uid() : e.id }))
+  }
+  return p.cuttingEntries
+}
+
+export function assignCuttingMaster(
+  db: DB,
+  productionId: string,
+  entryId: string,
+  masterName: string,
+  note?: string,
+): CuttingEntry {
+  const p = getProduction(db, productionId)
+  const worker = masterName.trim()
+  if (!worker) throw new Error('Enter Cutting Master name')
+  const entries = ensureCuttingEntriesArray(p)
+  const entry = entries.find((e) => e.id === entryId)
+  if (!entry) throw new Error('Cutting entry not found')
+  const prev = entry.assignedMaster?.trim()
+  if (prev !== worker) {
+    entry.assignmentHistory = [
+      ...(entry.assignmentHistory ?? []),
+      {
+        id: uid(),
+        at: nowStamp(),
+        ...(prev ? { from: prev } : {}),
+        to: worker,
+        department: 'cutting',
+        ...(note?.trim() ? { note: note.trim() } : { note: prev ? 'Reassigned' : 'Assigned' }),
+      },
+    ]
+  }
+  entry.assignedMaster = worker
+  if (!entry.status || entry.status === 'draft') entry.status = 'assigned'
+  return entry
+}
+
+export function saveCuttingNotes(db: DB, productionId: string, entryId: string, notes: string): CuttingEntry {
+  const p = getProduction(db, productionId)
+  const entries = ensureCuttingEntriesArray(p)
+  const entry = entries.find((e) => e.id === entryId)
+  if (!entry) throw new Error('Cutting entry not found')
+  entry.cuttingNotes = notes
+  return entry
+}
+
+export function setCuttingStatus(
+  db: DB,
+  productionId: string,
+  entryId: string,
+  status: CuttingMasterStatus,
+): CuttingEntry {
+  const p = getProduction(db, productionId)
+  const entries = ensureCuttingEntriesArray(p)
+  const entry = entries.find((e) => e.id === entryId)
+  if (!entry) throw new Error('Cutting entry not found')
+  entry.status = status
+  if (status === 'completed') {
+    entry.cuttingStatus = 'submitted'
+    entry.cuttingSubmittedAt = entry.cuttingSubmittedAt ?? nowStamp()
+  } else if (status === 'approved') {
+    entry.cuttingStatus = 'confirmed'
+    entry.cuttingConfirmedAt = nowStamp()
+  }
+  return entry
+}
+
+export interface EndBitsCuttingInput {
+  name?: string
+  measure: Measure
+  sourceEntryIds: string[]
+  qty: number
+  style: StyleDetails
+  productCategory?: string
+  productType?: string
+  colours?: string[]
+  sizePlan?: CuttingSizePlanItem[]
+  layMarkingGrid?: LayMarkingGridItem[]
+  colourLayAvgs?: Record<string, string>
+  assignedMaster?: string
+  manufacturingMethod?: ManufacturingMethod
+  ownerInstructions?: string
+  applicableUnits?: UnitId[]
+  bom: (Omit<BomRow, 'id'> & { id?: string })[]
+  charges?: Charges
+  processCharges?: ProcessChargeConfig[]
+}
+
+/**
+ * Creates a new "End Bits Cutting" task reusing remaining reusable end bits from completed cuttings
+ * WITHOUT creating duplicate inward stock or treating end bits as scrap.
+ */
+export function createEndBitsCuttingTask(
+  db: DB,
+  productionId: string,
+  input: EndBitsCuttingInput,
+): CuttingEntry {
+  const p = getProduction(db, productionId)
+  const entries = ensureCuttingEntriesArray(p)
+  if (!(input.qty > 0)) throw new Error('End bits quantity must be more than 0')
+  if (!input.style.styleName.trim() && !input.style.styleId.trim()) {
+    throw new Error('Select a style or enter a style name for End Bits Cutting')
+  }
+  const sourceEntries = entries.filter((e) => input.sourceEntryIds.includes(e.id))
+  if (sourceEntries.length === 0) throw new Error('Select at least one source cutting with reusable end bits')
+  if (sourceEntries.some((e) => e.measure !== input.measure)) {
+    throw new Error('Cannot mix KG and Meter end bits in one End Bits Cutting task')
+  }
+
+  // Calculate total available reusable end bits across selected source entries
+  // (count each overlapping End Bits task once so multi-source tasks are never double-subtracted)
+  const sourceIdSet = new Set(sourceEntries.map((e) => e.id))
+  const totalPool = round3(sourceEntries.reduce((sum, e) => sum + toNum(e.cuttingForm?.reusableLeftover ?? ''), 0))
+  const alreadyUsedByTasks = round3(
+    entries
+      .filter((x) => x.isEndBitsTask && x.endBitsSource?.cuttingEntryIds.some((cid) => sourceIdSet.has(cid)))
+      .reduce((s, x) => s + (x.endBitsSource?.qty ?? 0), 0),
+  )
+  const availableEndBits = round3(Math.max(0, totalPool - alreadyUsedByTasks))
+  const reqQty = round3(input.qty)
+  if (reqQty > availableEndBits + 0.005) {
+    throw new Error(`Requested ${reqQty} exceeds available reusable end bits (${availableEndBits})`)
+  }
+
+  // Trace back to original pieceIds and weighted average rate (no fresh stock deduction!)
+  const sourceTakes = sourceEntries.flatMap((e) => e.takes)
+  const totalTakeQty = sourceTakes.reduce((s, t) => s + t.qty, 0)
+  const avgRate =
+    totalTakeQty > 0 ? round2(sourceTakes.reduce((s, t) => s + t.qty * t.rate, 0) / totalTakeQty) : 0
+  const firstTake = sourceTakes[0]
+  const pieceIds = [...new Set(sourceTakes.map((t) => t.pieceId))]
+
+  const master = input.assignedMaster?.trim() || undefined
+  const processCharges = normalizeProcessCharges(input.processCharges, input.charges, input.measure)
+  const cleanGrid = (input.layMarkingGrid ?? [])
+    .map((g) => ({ id: g.id || uid(), size: g.size.trim(), qty: Math.max(0, Number(g.qty) || 0) }))
+    .filter((g) => g.size)
+  const cleanSizePlan = (input.sizePlan ?? [])
+    .map((s) => ({ id: s.id || uid(), label: s.label.trim(), qty: Math.max(0, Number(s.qty) || 0) }))
+    .filter((s) => s.label)
+
+  const newEntry: CuttingEntry = {
+    id: uid(),
+    name: input.name?.trim() || 'End Bits Cutting',
+    createdAt: nowStamp(),
+    measure: input.measure,
+    productionType: input.measure === 'm' ? 'woven' : 'knitted',
+    manufacturingMethod: input.manufacturingMethod ?? 'inHouse',
+    // Reference original piece rate without mutating inward stock.usedQty!
+    takes: firstTake
+      ? [{ inwardId: firstTake.inwardId, pieceId: firstTake.pieceId, qty: reqQty, rate: avgRate }]
+      : [],
+    style: { ...input.style },
+    ...(input.productCategory?.trim() ? { productCategory: input.productCategory.trim() } : {}),
+    ...(input.productType?.trim() ? { productType: input.productType.trim() } : {}),
+    ...(input.colours?.length ? { colours: input.colours.map((c) => c.trim()).filter(Boolean) } : {}),
+    ...(cleanSizePlan.length ? { sizePlan: cleanSizePlan } : {}),
+    ...(cleanGrid.length ? { layMarkingGrid: cleanGrid } : {}),
+    ...(input.colourLayAvgs ? { colourLayAvgs: input.colourLayAvgs } : {}),
+    ...(master
+      ? {
+          assignedMaster: master,
+          assignmentHistory: [{ id: uid(), at: nowStamp(), to: master, department: 'cutting', note: 'Assigned End Bits Cutting' }],
+        }
+      : {}),
+    ...(input.ownerInstructions?.trim() ? { ownerInstructions: input.ownerInstructions.trim() } : {}),
+    ...(input.applicableUnits?.length ? { applicableUnits: input.applicableUnits } : {}),
+    status: master ? 'assigned' : 'draft',
+    isEndBitsTask: true,
+    endBitsSource: {
+      productionId: p.id,
+      cuttingEntryIds: sourceEntries.map((e) => e.id),
+      pieceIds,
+      qty: reqQty,
+      measure: input.measure,
+    },
+    bom: normalizeBom(input.bom),
+    charges: syncFlatCharges(input.charges, processCharges),
+    ...(processCharges !== undefined ? { processCharges } : {}),
+    cuttingStatus: 'pending',
+    balanceReturns: [],
+  }
+  entries.push(newEntry)
+  return newEntry
+}
+
+/**
+ * Assigns one or more COMPLETE cutting entries to a single employee in a department.
+ * Never splits one cutting entry between two different employees in the same department.
+ */
+export function assignDepartmentCuttings(
+  db: DB,
+  productionId: string,
+  unit: UnitId,
+  cuttingEntryIds: string[],
+  worker: string,
+  issuedQtyByEntry?: Record<string, number>,
+): DepartmentAssignment[] {
+  const p = getProduction(db, productionId)
+  const cleanWorker = worker.trim()
+  if (!cleanWorker) throw new Error('Enter employee / worker name')
+  if (cuttingEntryIds.length === 0) throw new Error('Select at least one cutting entry')
+  const entries = ensureCuttingEntriesArray(p)
+  const results: DepartmentAssignment[] = []
+  for (const eid of cuttingEntryIds) {
+    const entry = entries.find((e) => e.id === eid)
+    if (!entry) throw new Error('Cutting entry not found')
+    if (entry.applicableUnits && entry.applicableUnits.length > 0 && !entry.applicableUnits.includes(unit)) {
+      throw new Error(`${entry.name} skips ${unitInfo(unit).short}`)
+    }
+    const list = (entry.departmentAssignments ??= [])
+    const existing = list.find((a) => a.unit === unit)
+    const cutQty = toNum(entry.cuttingForm?.prodQty ?? '')
+    const issuedQty = issuedQtyByEntry?.[eid] ?? existing?.issuedQty ?? (cutQty > 0 ? cutQty : undefined)
+    if (existing) {
+      const prev = existing.worker
+      if (prev !== cleanWorker) {
+        existing.history = [
+          ...(existing.history ?? []),
+          { id: uid(), at: nowStamp(), from: prev, to: cleanWorker, department: unit, note: 'Reassigned' },
+        ]
+      }
+      existing.worker = cleanWorker
+      if (issuedQty != null) existing.issuedQty = issuedQty
+      if (existing.status === 'waiting_assignment') existing.status = 'assigned'
+      results.push(existing)
+    } else {
+      const a: DepartmentAssignment = {
+        cuttingEntryId: eid,
+        unit,
+        worker: cleanWorker,
+        assignedAt: nowStamp(),
+        status: 'assigned',
+        ...(issuedQty != null ? { issuedQty } : {}),
+        history: [{ id: uid(), at: nowStamp(), to: cleanWorker, department: unit, note: 'Assigned' }],
+      }
+      list.push(a)
+      results.push(a)
+    }
+  }
+  return results
+}
+
+export function recordDepartmentWork(
+  db: DB,
+  productionId: string,
+  unit: UnitId,
+  cuttingEntryId: string,
+  input: {
+    issuedQty?: number
+    receivedQty: number
+    rejectedQty?: number
+    remarks?: string
+    status?: DepartmentStatus
+  },
+): DepartmentAssignment {
+  const p = getProduction(db, productionId)
+  const entries = ensureCuttingEntriesArray(p)
+  const entry = entries.find((e) => e.id === cuttingEntryId)
+  if (!entry) throw new Error('Cutting entry not found')
+  const list = (entry.departmentAssignments ??= [])
+  const existing = list.find((a) => a.unit === unit)
+  if (!existing) throw new Error(`${entry.name} is not assigned in ${unitInfo(unit).short} yet`)
+  const issued = input.issuedQty ?? existing.issuedQty ?? 0
+  const received = Math.max(0, round2(input.receivedQty))
+  const rejected = Math.max(0, round2(input.rejectedQty ?? 0))
+  if (issued > 0 && received + rejected > issued + 0.001) {
+    throw new Error(`Received (${received}) + Rejected (${rejected}) cannot exceed Issued (${issued})`)
+  }
+  if (input.issuedQty != null) existing.issuedQty = input.issuedQty
+  existing.receivedQty = received
+  existing.rejectedQty = rejected
+  if (input.remarks !== undefined) existing.remarks = input.remarks.trim()
+  existing.status =
+    input.status ??
+    (issued > 0 && received + rejected >= issued
+      ? 'completed'
+      : received > 0 || rejected > 0
+        ? 'partially_completed'
+        : existing.status)
+  return existing
+}
+
+export function addConditionalRoute(
+  db: DB,
+  productionId: string,
+  input: {
+    cuttingEntryId: string
+    groupLabel: string
+    sizes?: string[]
+    qty: number
+    fromUnit: UnitId
+    toUnit: UnitId
+    skippedUnits: UnitId[]
+    worker?: string
+    remarks?: string
+  },
+): ConditionalRoute {
+  const p = getProduction(db, productionId)
+  const entries = ensureCuttingEntriesArray(p)
+  const entry = entries.find((e) => e.id === input.cuttingEntryId)
+  if (!entry) throw new Error('Cutting entry not found')
+  const groupLabel = input.groupLabel.trim()
+  if (!groupLabel) throw new Error('Enter product / size group label (e.g. Boys pieces)')
+  const qtyVal = round2(input.qty)
+  if (!(qtyVal > 0)) throw new Error('Routed quantity must be more than 0')
+  const routes = (entry.conditionalRoutes ??= [])
+  const cutQty = toNum(entry.cuttingForm?.prodQty ?? '')
+  const alreadyRouted = routes
+    .filter((r) => r.fromUnit === input.fromUnit)
+    .reduce((s, r) => s + r.qty, 0)
+  if (cutQty > 0 && alreadyRouted + qtyVal > cutQty + 0.001) {
+    throw new Error(
+      `Routed total (${alreadyRouted + qtyVal}) exceeds ${entry.name} cutting quantity (${cutQty})`,
+    )
+  }
+  const route: ConditionalRoute = {
+    id: uid(),
+    cuttingEntryId: entry.id,
+    groupLabel,
+    ...(input.sizes?.length ? { sizes: input.sizes } : {}),
+    qty: qtyVal,
+    fromUnit: input.fromUnit,
+    toUnit: input.toUnit,
+    skippedUnits: input.skippedUnits,
+    ...(input.worker?.trim() ? { worker: input.worker.trim() } : {}),
+    status: input.worker?.trim() ? 'assigned' : 'waiting_assignment',
+    ...(input.remarks?.trim() ? { remarks: input.remarks.trim() } : {}),
+    createdAt: nowStamp(),
+  }
+  routes.push(route)
+  return route
+}
+
+export function updateConditionalRouteProgress(
+  db: DB,
+  productionId: string,
+  cuttingEntryId: string,
+  routeId: string,
+  input: { receivedQty: number; rejectedQty?: number; remarks?: string; status?: DepartmentStatus },
+): ConditionalRoute {
+  const p = getProduction(db, productionId)
+  const entries = ensureCuttingEntriesArray(p)
+  const entry = entries.find((e) => e.id === cuttingEntryId)
+  if (!entry) throw new Error('Cutting entry not found')
+  const route = (entry.conditionalRoutes ?? []).find((r) => r.id === routeId)
+  if (!route) throw new Error('Route not found')
+  const rec = Math.max(0, round2(input.receivedQty))
+  const rej = Math.max(0, round2(input.rejectedQty ?? 0))
+  if (rec + rej > route.qty + 0.001) {
+    throw new Error(`Received (${rec}) + Rejected (${rej}) cannot exceed routed qty (${route.qty})`)
+  }
+  route.receivedQty = rec
+  route.rejectedQty = rej
+  if (input.remarks !== undefined) route.remarks = input.remarks.trim()
+  route.status =
+    input.status ?? (rec + rej >= route.qty ? 'completed' : rec > 0 || rej > 0 ? 'partially_completed' : route.status)
+  return route
 }

@@ -2,21 +2,23 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { buildColourCuttingsFromPieces, ColourCuttingPanel, stripEmptyCuttingRows } from '../../components/ColourCuttingPanel'
 import { draftFromGrid, emptyGrid, gridFromDraft, JobWorkerTag, JobWorkLine, PackedGridEditor, ReceiptModal, ReceiptsTable, StageExtras, type GridDraft } from '../../components/Controls'
+import { CuttingSummaryCards, ProductionCuttingSummary } from '../../components/CuttingSummarySection'
+import { LayMarkingGrid, formatLayMarkingGrid } from '../../components/LayMarkingGrid'
 import { BomList } from '../../components/ProductionParts'
 import { BackLink, ProductionTypeTag, WorkFormView } from '../../components/shared'
-import { ActionBar, Badge, Button, Card, cx, EmptyState, Field, Info, Input, NumInput, UnitTag, useRun, useToast } from '../../components/ui'
-import { EMPTY_FORM, WORK_FIELDS } from '../../data/constants'
+import { ActionBar, Badge, Button, Card, cx, EmptyState, Field, Info, Input, NumInput, Select, UnitTag, useRun, useToast } from '../../components/ui'
+import { DEPT_STATUS_META, EMPTY_FORM, WORK_FIELDS } from '../../data/constants'
 import { calcCuttingFromRaw, calcOnePieceAvg, cuttingEntriesOf, cuttingSizes, defaultIssuedQty, gridTotal, isJobWork, jobWorkPending, parseLaySizes, piecesOf, round3, stepOf, summarizeColourCuttings, summarizeCuttingBatches, takesPiecesOf } from '../../data/derived'
 import { loadDraft, loadGridDraft, saveDraft, saveGridDraft } from '../../data/drafts'
 import { fmtDate, num, qty, round2, todayISO, toNum } from '../../data/format'
 import { uid } from '../../data/api'
 import { useData } from '../../data/store'
-import type { CuttingBatch, CuttingColourEntry, UnitId, WorkForm } from '../../data/types'
+import type { CuttingBatch, CuttingColourEntry, DepartmentStatus, UnitId, WorkForm } from '../../data/types'
 import type { WorkTextKey } from '../../data/constants'
 
 export default function UnitProduction() {
   const { id = '' } = useParams()
-  const { db, user, receive, submitWork, reopenSubmittedWork, saveColourImage } = useData()
+  const { db, user, receive, submitWork, reopenSubmittedWork, saveColourImage, recordDepartmentWork, updateConditionalRouteProgress } = useData()
   const navigate = useNavigate()
   const run = useRun()
   const toast = useToast()
@@ -81,6 +83,9 @@ export default function UnitProduction() {
   const cutEntries = p ? cuttingEntriesOf(p) : []
   const multiCutting = unit === 'cutting' && (p?.cuttingEntries?.length ?? 0) > 1
   const [activeCutEntryId, setActiveCutEntryId] = useState<string>(() => cutEntries[0]?.id ?? '')
+  const [masterFilter, setMasterFilter] = useState<string>('all')
+  const assignedMasters = [...new Set(cutEntries.map((e) => e.assignedMaster?.trim()).filter(Boolean) as string[])]
+  const visibleCutEntries = masterFilter === 'all' ? cutEntries : cutEntries.filter((e) => e.assignedMaster?.trim() === masterFilter)
   const [entryForms, setEntryForms] = useState<Record<string, WorkForm>>(() => {
     if (!p || unit !== 'cutting' || (p.cuttingEntries?.length ?? 0) <= 1) return {}
     const savedMulti = loadDraft(`${id}__entries`, unit) as unknown as Record<string, WorkForm> | null
@@ -169,7 +174,6 @@ export default function UnitProduction() {
       if (key === 'laySize') {
         const sizeCount = parseLaySizes(v).length
         if (sizeCount > 0) {
-          next.layQty = String(sizeCount)
           const avg = toNum(next.layAvg)
           if (avg > 0) next.onePiece = String(calcOnePieceAvg(avg, sizeCount))
         }
@@ -274,7 +278,7 @@ export default function UnitProduction() {
   const saveCutSection = () => {
     const pcs = toNum(form.prodQty)
     if (!(pcs > 0)) {
-      setError('Enter Production Qty or Raw Qty first')
+      setError('Enter Cutting Quantity or Raw Qty first')
       document.getElementById('f-prodQty')?.focus()
       return
     }
@@ -357,6 +361,28 @@ export default function UnitProduction() {
   const doReceive = () => {
     if (run(() => receive(p.id, unit), `${p.no} received ✓`)) navigate('/u/working')
   }
+  const applyOwnerCutDefaults = (
+    ce: CuttingColourEntry,
+    ownerEntry: (typeof cutEntries)[number] | undefined,
+    fallbackLaySize: string,
+  ): CuttingColourEntry => {
+    const ownerGridStr = formatLayMarkingGrid(ownerEntry?.layMarkingGrid)
+    const effSize = ownerGridStr || fallbackLaySize.trim() || ce.laySize
+    const colKey = ce.colour.trim().toLowerCase()
+    const ownerAvg = ownerEntry?.colourLayAvgs?.[colKey] || ownerEntry?.colourLayAvgs?.default || ''
+    const effAvg = ownerAvg || ce.layAvgKg
+    return {
+      ...ce,
+      laySize: effSize,
+      layAvgKg: effAvg,
+      rows: (ce.rows ?? []).map((r) => ({
+        ...r,
+        laySize: ownerGridStr || r.laySize || effSize,
+        layAvgKg: ownerAvg || r.layAvgKg || effAvg,
+      })),
+    }
+  }
+
   const doSubmit = () => {
     if (multiCutting && p.cuttingEntries?.length) {
       const cuttingFormsByEntry: Record<string, WorkForm> = {}
@@ -364,19 +390,15 @@ export default function UnitProduction() {
       for (const e of p.cuttingEntries) {
         const ef = entryForms[e.id] ?? EMPTY_FORM
         const rawEntries = ef.colourCuttings ?? []
-        const stripped = stripEmptyCuttingRows(rawEntries).map((ce) => {
-          const effSize = ef.laySize.trim() || ce.laySize
-          return effSize && ce.laySize !== effSize
-            ? { ...ce, laySize: effSize, rows: (ce.rows ?? []).map((r) => ({ ...r, laySize: r.laySize || effSize })) }
-            : ce
-        })
+        const stripped = stripEmptyCuttingRows(rawEntries).map((ce) => applyOwnerCutDefaults(ce, e, ef.laySize))
         const sum = summarizeColourCuttings(stripped)
         if (!(sum.totalProdQty > 0)) {
           setActiveCutEntryId(e.id)
-          setError(`Enter Lay Marking Size and Lay QTY for ${e.name} so Production Qty is greater than 0`)
+          setError(`Enter Lay Marking Size and Lay QTY for ${e.name} so Cutting Quantity is greater than 0`)
           return
         }
-        const firstRawSize = ef.laySize.trim() || stripped.find((c) => c.laySize.trim())?.laySize.trim() || ''
+        const firstRawSize =
+          formatLayMarkingGrid(e.layMarkingGrid) || ef.laySize.trim() || stripped.find((c) => c.laySize.trim())?.laySize.trim() || ''
         const singleAvg = sum.perColour.length === 1 && sum.perColour[0].hasLayAvg ? String(sum.perColour[0].layAvgKg) : ''
         totalAllPieces += sum.totalProdQty
         cuttingFormsByEntry[e.id] = {
@@ -423,18 +445,14 @@ export default function UnitProduction() {
         setError('Add at least one colour entry before submitting')
         return
       }
-      const entries = stripEmptyCuttingRows(rawEntries).map((e) => {
-        const effSize = form.laySize.trim() || e.laySize
-        return effSize && e.laySize !== effSize
-          ? { ...e, laySize: effSize, rows: (e.rows ?? []).map((r) => ({ ...r, laySize: r.laySize || effSize })) }
-          : e
-      })
+      const entries = stripEmptyCuttingRows(rawEntries).map((e) => applyOwnerCutDefaults(e, cutEntries[0], form.laySize))
       const sum = summarizeColourCuttings(entries)
       if (!(sum.totalProdQty > 0)) {
-        setError('Enter Lay Marking Size and Lay QTY so Production Qty is greater than 0')
+        setError('Enter Lay Marking Size and Lay QTY so Cutting Quantity is greater than 0')
         return
       }
-      const firstRawSize = form.laySize.trim() || entries.find((c) => c.laySize.trim())?.laySize.trim() || ''
+      const firstRawSize =
+        formatLayMarkingGrid(cutEntries[0]?.layMarkingGrid) || form.laySize.trim() || entries.find((c) => c.laySize.trim())?.laySize.trim() || ''
       const singleAvg = sum.perColour.length === 1 && sum.perColour[0].hasLayAvg ? String(sum.perColour[0].layAvgKg) : ''
       const payload: WorkForm = {
         ...form,
@@ -464,19 +482,19 @@ export default function UnitProduction() {
       : []
 
     if (isCutting && allCutBatches.length === 0 && !form.prodQty.trim()) {
-      setError('Production QTY is required')
+      setError('Cutting Quantity is required')
       document.getElementById('f-prodQty')?.focus()
       return
     }
     if (!isCutting && !form.prodQty.trim()) {
-      setError('Production QTY is required')
+      setError('Cutting Quantity is required')
       document.getElementById('f-prodQty')?.focus()
       return
     }
     const cutTotals = allCutBatches.length > 0 ? summarizeCuttingBatches(allCutBatches) : null
     const goodQty = cutTotals ? cutTotals.pieces : toNum(form.prodQty)
     if (!(goodQty > 0)) {
-      setError('Production QTY is required')
+      setError('Cutting Quantity is required')
       document.getElementById('f-prodQty')?.focus()
       return
     }
@@ -490,7 +508,7 @@ export default function UnitProduction() {
     if (packing) {
       const total = gridTotal(cells)
       if (round2(total) !== round2(goodQty)) {
-        toast.error(`Colour & size total ${num(total)} ≠ Production QTY ${num(goodQty)}`)
+        toast.error(`Colour & size total ${num(total)} ≠ Cutting Quantity ${num(goodQty)}`)
         return
       }
       if (cells!.some((c) => !c.colour || !c.size)) {
@@ -695,9 +713,26 @@ export default function UnitProduction() {
                       <b>{curEntry.name}</b> · Style: <b>{curEntry.style.styleName}</b>
                       {curEntry.style.styleId ? ` / ${curEntry.style.styleId}` : ''} · Method:{' '}
                       <b>{curEntry.manufacturingMethod === 'outside' ? 'Outside' : 'In-house'}</b>
+                      {curEntry.assignedMaster && <> · Master: <b>{curEntry.assignedMaster}</b></>}
+                      {curEntry.productCategory && <> · Category: <b>{curEntry.productCategory}</b></>}
                     </div>
                     <Badge tone={curEntry.measure === 'm' ? 'amber' : 'indigo'}>{curEntry.measure.toUpperCase()} entry</Badge>
                   </div>
+
+                  {curEntry.layMarkingGrid && curEntry.layMarkingGrid.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                        Owner Lay Marking Size Grid (read-only)
+                      </div>
+                      <LayMarkingGrid value={curEntry.layMarkingGrid} readOnly compact />
+                    </div>
+                  )}
+
+                  {curEntry.ownerInstructions && (
+                    <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                      <b>Owner Instructions:</b> {curEntry.ownerInstructions}
+                    </p>
+                  )}
 
                   <ColourCuttingPanel
                     key={curEntry.id}
@@ -706,6 +741,10 @@ export default function UnitProduction() {
                     colourImages={db.colourImages ?? {}}
                     assignedColour={curCol}
                     unitLaySize={curForm.laySize}
+                    unitMeasure={curEntry.measure}
+                    readOnlyOwnerValues={Boolean(curEntry.layMarkingGrid?.length || Object.keys(curEntry.colourLayAvgs ?? {}).length)}
+                    ownerLayGrid={curEntry.layMarkingGrid}
+                    ownerColourLayAvgs={curEntry.colourLayAvgs}
                     onUnitLaySizeChange={(nextSize) => {
                       setEntryForms((prev) => ({
                         ...prev,
@@ -721,12 +760,29 @@ export default function UnitProduction() {
               )
             })() : isCutting && cuttingMode === 'colour' ? (
               <div className="space-y-3">
+                {cutEntries[0]?.layMarkingGrid && cutEntries[0].layMarkingGrid.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                      Owner Lay Marking Size Grid (read-only)
+                    </div>
+                    <LayMarkingGrid value={cutEntries[0].layMarkingGrid} readOnly compact />
+                  </div>
+                )}
+                {cutEntries[0]?.ownerInstructions && (
+                  <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    <b>Owner Instructions:</b> {cutEntries[0].ownerInstructions}
+                  </p>
+                )}
                 <ColourCuttingPanel
                   entries={form.colourCuttings ?? []}
                   pieces={pieces}
                   colourImages={db.colourImages ?? {}}
                   assignedColour={assignedColour}
                   unitLaySize={form.laySize}
+                  unitMeasure={cutEntries[0]?.measure ?? p.measure}
+                  readOnlyOwnerValues={Boolean(cutEntries[0]?.layMarkingGrid?.length || Object.keys(cutEntries[0]?.colourLayAvgs ?? {}).length)}
+                  ownerLayGrid={cutEntries[0]?.layMarkingGrid}
+                  ownerColourLayAvgs={cutEntries[0]?.colourLayAvgs}
                   onUnitLaySizeChange={(nextSize) => {
                     setForm((prev) => ({ ...prev, laySize: nextSize }))
                     setError('')
@@ -934,8 +990,97 @@ export default function UnitProduction() {
               </div>
             ) : (
               <div className="space-y-4">
+                {/* Downstream 3-Section Operational View: A. Panels · B. Job Card · C. Issued & Received QTY */}
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wide text-indigo-900">
+                      A. Panels (Technical Info from Cutting)
+                    </h3>
+                    <Link
+                      to={`/u/p/${p.id}/jobcard`}
+                      className="rounded-md border border-indigo-300 bg-white px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+                    >
+                      B. Open Printable Job Card 🖨
+                    </Link>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {cutEntries.map((ce) => {
+                      const deptAssign = ce.departmentAssignments?.find((a) => a.unit === unit)
+                      const routedHere = (ce.conditionalRoutes ?? []).filter((r) => r.toUnit === unit)
+                      const skippedHere = Boolean(ce.applicableUnits?.length && !ce.applicableUnits.includes(unit))
+                      const colText = ce.colours?.join(', ') || ce.style.colour || '—'
+                      const sizeText =
+                        ce.sizePlan?.map((s) => `${s.label}:${s.qty}`).join(', ') ||
+                        formatLayMarkingGrid(ce.layMarkingGrid) ||
+                        ce.cuttingForm?.laySize ||
+                        '—'
+                      return (
+                        <div key={ce.id} className={cx('rounded-lg border bg-white p-2.5 text-xs', skippedHere ? 'border-slate-200 opacity-60' : 'border-slate-200')}>
+                          <div className="flex items-center justify-between gap-1 font-bold text-slate-900">
+                            <span>{ce.name} · {ce.style.styleName}</span>
+                            {skippedHere && <Badge tone="grey">Skipped</Badge>}
+                          </div>
+                          <div className="mt-1 space-y-0.5 text-slate-600">
+                            <div>Product: <b>{ce.productType || ce.style.product || '—'}</b> · Colour: <b>{colText}</b></div>
+                            <div>Sizes: <b>{sizeText}</b></div>
+                            {deptAssign && (
+                              <div className="text-indigo-700">
+                                Assigned: <b>{deptAssign.worker}</b> · Issued <b>{num(deptAssign.issuedQty ?? 0)}</b> · Recd <b>{num(deptAssign.receivedQty ?? 0)}</b>
+                              </div>
+                            )}
+                            {routedHere.map((r) => (
+                              <div key={r.id} className="mt-1 flex items-center justify-between rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-900">
+                                <span>
+                                  <b>{r.groupLabel}</b> ({num(r.qty)} pcs)
+                                </span>
+                                {r.status !== 'completed' ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      run(
+                                        () => updateConditionalRouteProgress(p.id, ce.id, r.id, { receivedQty: r.qty, status: 'completed' }),
+                                        `${r.groupLabel} completed ✓`,
+                                      )
+                                    }
+                                    className="font-bold text-emerald-700 hover:underline"
+                                  >
+                                    Done
+                                  </button>
+                                ) : (
+                                  <span className="font-bold text-emerald-700">✓</span>
+                                )}
+                              </div>
+                            ))}
+                            {!skippedHere && deptAssign && !p.closedAt && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  run(
+                                    () =>
+                                      recordDepartmentWork(p.id, unit, ce.id, {
+                                        receivedQty: deptAssign.issuedQty ?? toNum(ce.cuttingForm?.prodQty ?? ''),
+                                        status: 'completed' as DepartmentStatus,
+                                      }),
+                                    `${ce.name} marked completed in ${unit} ✓`,
+                                  )
+                                }
+                                className="mt-1 text-[11px] font-semibold text-emerald-700 hover:underline"
+                              >
+                                Mark {ce.name} Completed ({DEPT_STATUS_META[deptAssign.status]?.label ?? deptAssign.status})
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                  C. Issued QTY &amp; Received QTY
+                </h3>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <Field label="Received QTY (pcs)">
+                  <Field label="Issued QTY (pcs)">
                     <NumInput
                       id="f-receivedQty"
                       value={form.receivedQty ?? (step.issuedQty != null ? String(step.issuedQty) : '')}
@@ -943,7 +1088,7 @@ export default function UnitProduction() {
                       placeholder={step.issuedQty != null ? String(step.issuedQty) : '0'}
                     />
                   </Field>
-                  <Field label="Completed / Good QTY (pcs)" required error={error}>
+                  <Field label="Received / Completed QTY (pcs)" required error={error}>
                     <NumInput
                       id="f-prodQty"
                       value={form.prodQty}
@@ -953,7 +1098,7 @@ export default function UnitProduction() {
                       }}
                     />
                   </Field>
-                  <Field label="Rejected QTY (pcs)">
+                  <Field label="Rejected / Damaged QTY (pcs)">
                     <NumInput
                       id="f-rejectedQty"
                       value={form.rejectedQty ?? ''}
@@ -1112,7 +1257,7 @@ export default function UnitProduction() {
         )}
 
         {packing && step.status === 'received' && !p.closedAt && (
-          <Card title="Packed pieces by colour & size" action={<span className="text-xs text-slate-500">Total must equal Production QTY</span>}>
+          <Card title="Packed pieces by colour & size" action={<span className="text-xs text-slate-500">Total must equal Cutting Quantity</span>}>
             <PackedGridEditor
               value={grid}
               prodQty={form.prodQty}
@@ -1262,6 +1407,36 @@ export default function UnitProduction() {
             Received ✓
           </Button>
         </ActionBar>
+      )}
+      {isCutting && cutEntries.length > 0 && (
+        <div className="mt-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-bold text-slate-900">
+              Cutting Summary Cards ({visibleCutEntries.length})
+            </h2>
+            {assignedMasters.length > 0 && (
+              <Select
+                value={masterFilter}
+                onChange={(e) => setMasterFilter(e.target.value)}
+                className="!min-h-9 w-48 text-xs"
+              >
+                <option value="all">All Cutting Masters ({cutEntries.length})</option>
+                {assignedMasters.map((mName) => (
+                  <option key={mName} value={mName}>
+                    {mName}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </div>
+          <CuttingSummaryCards
+            production={p}
+            entries={visibleCutEntries}
+            mode="cuttingMaster"
+            onOpenEntry={multiCutting ? (ce) => setActiveCutEntryId(ce.id) : undefined}
+          />
+          <ProductionCuttingSummary production={p} />
+        </div>
       )}
       {!p.closedAt && step.status === 'received' && (
         <ActionBar>

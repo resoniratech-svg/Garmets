@@ -1,6 +1,7 @@
 export type UnitId =
   | 'cutting'
   | 'stitching'
+  | 'khaja'
   | 'printing'
   | 'embroidery'
   | 'washing'
@@ -29,6 +30,8 @@ export interface InwardFabric {
   colour?: string
   gsm?: string
   width?: string
+  /** Uploaded photo of the cloth (data URL) */
+  image?: string
 }
 
 export interface Piece {
@@ -400,10 +403,86 @@ export interface BalanceReturn {
   label?: string
 }
 
+export type CuttingMasterStatus =
+  | 'draft'
+  | 'assigned'
+  | 'in_progress'
+  | 'completed'
+  | 'reconciliation_pending'
+  | 'approved'
+
+export type DepartmentStatus =
+  | 'waiting_assignment'
+  | 'assigned'
+  | 'in_progress'
+  | 'partially_completed'
+  | 'completed'
+  | 'pending_quantity'
+  | 'exception'
+
+export interface LayMarkingGridItem {
+  id: string
+  size: string
+  qty: number
+}
+
+export interface CuttingSizePlanItem {
+  id: string
+  label: string
+  qty: number
+}
+
+export interface AssignmentHistoryItem {
+  id: string
+  at: string
+  from?: string
+  to: string
+  note?: string
+  department: UnitId
+}
+
+export interface DepartmentAssignment {
+  cuttingEntryId: string
+  unit: UnitId
+  worker: string
+  assignedAt: string
+  status: DepartmentStatus
+  issuedQty?: number
+  receivedQty?: number
+  rejectedQty?: number
+  remarks?: string
+  history?: AssignmentHistoryItem[]
+}
+
+export interface ConditionalRoute {
+  id: string
+  cuttingEntryId: string
+  groupLabel: string
+  sizes?: string[]
+  qty: number
+  fromUnit: UnitId
+  toUnit: UnitId
+  skippedUnits: UnitId[]
+  worker?: string
+  status: DepartmentStatus
+  receivedQty?: number
+  rejectedQty?: number
+  remarks?: string
+  createdAt: string
+}
+
+export interface EndBitsSource {
+  productionId: string
+  cuttingEntryIds: string[]
+  pieceIds: string[]
+  qty: number
+  measure: Measure
+}
+
 /** Independent cutting entry inside a single Production Order */
 export interface CuttingEntry {
   id: string
-  /** Cutting label, e.g. Cut #1, Cut #2 */
+  /** Cutting label, e.g. C1, C2, Cut #1, End Bits Cutting */
   name: string
   createdAt: string
   /** Unit of this cutting entry's fabric stock, allocation, consumption & costing */
@@ -414,6 +493,36 @@ export interface CuttingEntry {
   takes: ProductionTake[]
   /** Style assigned to this cutting entry */
   style: StyleDetails
+  /** Independent product category & subcategory */
+  productCategory?: string
+  productType?: string
+  /** Configured colours for this cutting */
+  colours?: string[]
+  /** Configured sizes and target quantities */
+  sizePlan?: CuttingSizePlanItem[]
+  /** Owner-entered dynamic Lay Marking Size grid (top row size, bottom row value) */
+  layMarkingGrid?: LayMarkingGridItem[]
+  /** Owner-entered colour-wise Lay Marking Average (keyed by lowercase colour name) */
+  colourLayAvgs?: Record<string, string>
+  /** Single responsible Cutting Master assigned to this complete cutting */
+  assignedMaster?: string
+  /** Assignment / reassignment audit history */
+  assignmentHistory?: AssignmentHistoryItem[]
+  /** Owner instructions shown on Cutting Master screen and Job Cards */
+  ownerInstructions?: string
+  /** Notes saved by Cutting Master against this specific cutting */
+  cuttingNotes?: string
+  /** Cutting workflow status */
+  status?: CuttingMasterStatus
+  /** Applicable downstream units configured for this cutting */
+  applicableUnits?: UnitId[]
+  /** End bits cutting task traceability */
+  isEndBitsTask?: boolean
+  endBitsSource?: EndBitsSource
+  /** Per-department complete-cutting assignments */
+  departmentAssignments?: DepartmentAssignment[]
+  /** Partial routing by product or size group while retaining cutting association */
+  conditionalRoutes?: ConditionalRoute[]
   /** BOM loaded/edited for this cutting entry */
   bom: BomRow[]
   /** Applicable process/making charges for this cutting entry */
@@ -463,6 +572,151 @@ export interface Production {
   balanceReturns: BalanceReturn[]
   /** Multiple independent cutting entries within this single production order */
   cuttingEntries?: CuttingEntry[]
+  /** New format (2): a pool of fabric split into cuttings C1, C2 … that move as issues. Missing = old format (read-only). */
+  notesFormatVersion?: 2
+  /** New format: the cuttings of this production */
+  cuttings?: Cutting[]
+  /** New format: every send of cutting parts to one person in one section */
+  issues?: Issue[]
+}
+
+/* ================= New format: People, Cuttings, Issues ================= */
+
+/** A section a person can work in (same ids as the unit logins) */
+export type SectionId = UnitId
+
+export interface Person {
+  id: string
+  name: string
+  type: 'inhouse' | 'outside'
+  sections: SectionId[]
+  phone?: string
+  active: boolean
+}
+
+export interface SizeCell {
+  size: string
+  value: number
+}
+
+export interface CutSizeGroup {
+  name: string
+  sizes: string[]
+}
+
+export interface SizePcs {
+  size: string
+  pcs: number
+}
+
+export interface CuttingForm {
+  rollWeight: number
+  layMarkingQty: number
+  onePcAvg: number
+  layQty: number
+  cuttingQty: number
+  consumedFabric: number
+  balance: number
+  cutBySize: SizePcs[]
+}
+
+export type CuttingStatus = 'notSent' | 'sent' | 'received' | 'submitted' | 'confirmed' | 'sentBack'
+
+export interface CuttingNote {
+  at: string
+  text: string
+}
+
+export interface Cutting {
+  id: string
+  /** C1, C2 … within the production */
+  no: number
+  isEndBits?: boolean
+  colour: string
+  styleId: string
+  styleSnapshot: StyleDetails
+  /** Owner: lay marking sizes (top row size, bottom row value) */
+  sizeGrid: SizeCell[]
+  /** Optional Boys / Men groups for splitting later */
+  sizeGroups?: CutSizeGroup[]
+  /** Owner only: kg or m per lay */
+  layMarkingAvg: number
+  /** Planned fabric for this cutting (guide for the cutting master) */
+  fabricToUse?: number
+  bom: BomRow[]
+  charges: Charges
+  personId: string
+  status: CuttingStatus
+  form?: CuttingForm
+  notes: CuttingNote[]
+  sendBackNote?: string
+  createdAt: string
+  sentAt?: string
+  receivedAt?: string
+  submittedAt?: string
+  confirmedAt?: string
+}
+
+export interface IssuePart {
+  cuttingId: string
+  sizes: string[]
+}
+
+export interface PanelLine {
+  cuttingId: string
+  colour: string
+  size: string
+  pcs: number
+}
+
+export interface JobCardBomItem {
+  item: string
+  qty: number
+  unit: string
+}
+
+export interface JobCard {
+  work: string
+  how: string
+  /** data: URLs of design / sample photos */
+  photos: string[]
+  bomItems: JobCardBomItem[]
+  /** Owner only */
+  chargePerPc: number
+}
+
+export interface IssueReceiptLine {
+  cuttingId: string
+  size: string
+  pcs: number
+}
+
+export interface IssueReceipt {
+  at: string
+  bySize: IssueReceiptLine[]
+  note?: string
+}
+
+export type IssueStatus = 'sent' | 'accepted' | 'submitted' | 'confirmed' | 'sentBack'
+
+/** One send of cutting parts to one person in one section */
+export interface Issue {
+  id: string
+  /** MIxxx/n */
+  miStage: string
+  section: SectionId
+  personId: string
+  parts: IssuePart[]
+  panels: PanelLine[]
+  jobCard: JobCard
+  issuedQty: number
+  receipts: IssueReceipt[]
+  status: IssueStatus
+  sendBackNote?: string
+  sentAt: string
+  acceptedAt?: string
+  submittedAt?: string
+  confirmedAt?: string
 }
 
 export interface ProductCategoryMaster {
@@ -606,6 +860,8 @@ export interface DB {
   masters?: MastersData
   /** Reusable swatch images keyed by lowercase colour name */
   colourImages?: Record<string, string>
+  /** People who do the work (in-house or outside), by section */
+  people?: Person[]
   nextInward: number
   nextProduction: number
   nextIssue: number

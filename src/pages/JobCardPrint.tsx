@@ -1,9 +1,10 @@
 // Printable job card for one stage (department). Used by the owner and by the unit. No money on it.
 import { Link, useParams } from 'react-router'
 import { PackedGridView } from '../components/Controls'
+import { formatLayMarkingGrid } from '../components/LayMarkingGrid'
 import { Button } from '../components/ui'
 import { COMPANY, unitInfo, WORK_FIELDS } from '../data/constants'
-import { isJobWork, jobWorkPending, stepOf } from '../data/derived'
+import { cuttingEntriesOf, isJobWork, jobWorkPending, stepOf } from '../data/derived'
 import { fmtDate, num } from '../data/format'
 import { useData } from '../data/store'
 import type { UnitId } from '../data/types'
@@ -68,7 +69,7 @@ export default function JobCardPrint() {
                 {p.style.styleName} / {p.style.styleId}
               </td>
               <td className={`${cell} font-semibold`}>Product</td>
-              <td className={cell}>{p.style.product}</td>
+              <td className={cell}>{p.style.product || '—'}</td>
             </tr>
             <tr>
               <td className={`${cell} font-semibold`}>Fabric</td>
@@ -97,17 +98,97 @@ export default function JobCardPrint() {
           </tbody>
         </table>
 
+        <p className="mt-4 mb-1 font-bold">Cuttings &amp; Instructions</p>
+        <table className="w-full border-collapse">
+          <thead>
+            <tr>
+              <th className={`${cell} text-left`}>Cutting</th>
+              <th className={`${cell} text-left`}>Style / Product</th>
+              <th className={`${cell} text-left`}>Colours</th>
+              <th className={`${cell} text-left`}>Assigned</th>
+              <th className={`${cell} text-left`}>Lay / Sizes</th>
+              <th className={`${cell} text-left`}>Instructions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {cuttingEntriesOf(p).map((ce) => {
+              const deptAssign = ce.departmentAssignments?.find((a) => a.unit === unit)
+              return (
+                <tr key={ce.id}>
+                  <td className={`${cell} font-semibold`}>{ce.name}</td>
+                  <td className={cell}>{ce.style.styleName} · {ce.productType || ce.style.product || '—'}</td>
+                  <td className={cell}>{ce.colours?.join(', ') || ce.style.colour || '—'}</td>
+                  <td className={cell}>
+                    {unit === 'cutting'
+                      ? ce.assignedMaster || '—'
+                      : deptAssign?.worker || (ce.assignedMaster ? `Cut: ${ce.assignedMaster}` : '—')}
+                  </td>
+                  <td className={cell}>
+                    {formatLayMarkingGrid(ce.layMarkingGrid) ||
+                      ce.sizePlan?.map((sp) => `${sp.label}:${sp.qty}`).join(', ') ||
+                      ce.cuttingForm?.laySize ||
+                      '—'}
+                  </td>
+                  <td className={cell}>{ce.ownerInstructions || '—'}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+
         <p className="mt-4 mb-1 font-bold">Work done</p>
         <table className="w-full border-collapse">
           <tbody>
-            {WORK_FIELDS.map((f, i) => (
-              <tr key={f.key}>
-                <td className={`${cell} w-1/2`}>
-                  {i + 1}. {f.label}
-                </td>
-                <td className={`${cell} h-8 font-semibold`}>{s.form?.[f.key]?.trim() || ''}</td>
-              </tr>
-            ))}
+            {unit === 'cutting' ? (
+              WORK_FIELDS.map((f, i) => (
+                <tr key={f.key}>
+                  <td className={`${cell} w-1/2`}>
+                    {i + 1}. {f.label}
+                  </td>
+                  <td className={`${cell} h-8 font-semibold`}>{s.form?.[f.key]?.trim() || ''}</td>
+                </tr>
+              ))
+            ) : (
+              <>
+                <tr>
+                  <td className={`${cell} w-1/2`}>1. Issued QTY (pcs)</td>
+                  <td className={`${cell} h-8 font-semibold`}>
+                    {s.form?.receivedQty?.trim() || (s.issuedQty != null ? num(s.issuedQty) : '')}
+                  </td>
+                </tr>
+                <tr>
+                  <td className={`${cell} w-1/2`}>2. Received / Completed QTY (pcs)</td>
+                  <td className={`${cell} h-8 font-semibold`}>{s.form?.prodQty?.trim() || ''}</td>
+                </tr>
+                <tr>
+                  <td className={`${cell} w-1/2`}>3. Rejected / Damaged QTY (pcs)</td>
+                  <td className={`${cell} h-8 font-semibold`}>{s.form?.rejectedQty?.trim() || ''}</td>
+                </tr>
+                <tr>
+                  <td className={`${cell} w-1/2`}>4. Pending QTY (pcs)</td>
+                  <td className={`${cell} h-8 font-semibold`}>
+                    {(() => {
+                      const iss = Number(s.form?.receivedQty) || s.issuedQty || 0
+                      const good = Number(s.form?.prodQty) || 0
+                      const rej = Number(s.form?.rejectedQty) || 0
+                      return iss > 0 ? num(Math.max(0, iss - good - rej)) : ''
+                    })()}
+                  </td>
+                </tr>
+                <tr>
+                  <td className={`${cell} w-1/2`}>5. Process Date</td>
+                  <td className={`${cell} h-8 font-semibold`}>{s.form?.processDate ? fmtDate(s.form.processDate) : ''}</td>
+                </tr>
+                <tr>
+                  <td className={`${cell} w-1/2`}>6. Responsible Person</td>
+                  <td className={`${cell} h-8 font-semibold`}>{s.form?.responsible?.trim() || ''}</td>
+                </tr>
+                <tr>
+                  <td className={`${cell} w-1/2`}>7. Remarks</td>
+                  <td className={`${cell} h-8 font-semibold`}>{s.form?.remarks?.trim() || ''}</td>
+                </tr>
+              </>
+            )}
           </tbody>
         </table>
 

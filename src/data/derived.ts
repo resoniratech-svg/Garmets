@@ -1,5 +1,6 @@
 // Read-only helpers that work out totals and statuses from the stored data.
 import { BOM_UNIT_CONVERSIONS, CHARGE_KEYS, chargeLabel, UNIT_IDS, unitChargeKey, unitInfo } from './constants'
+import { cuttingsOf, isNewFormat, issuesOf, newFormatStatus, partsReadyForNext } from './flow'
 import { round2, toNum } from './format'
 import type {
   BomRow,
@@ -468,7 +469,7 @@ export function takesPiecesOf(db: DB, takes: ProductionTake[]): PieceRow[] {
 
 export function productionTakes(db: DB, p: Production): ProductionTake[] {
   if (p.cuttingEntries && p.cuttingEntries.length > 0) {
-    return p.cuttingEntries.flatMap((e) => e.takes ?? [])
+    return p.cuttingEntries.filter((e) => !e.isEndBitsTask).flatMap((e) => e.takes ?? [])
   }
   if (p.takes?.length) return p.takes
   return (p.pieceRefs ?? []).flatMap((r) => {
@@ -630,6 +631,7 @@ export interface Status {
 }
 
 export function prodStatus(p: Production): Status {
+  if (isNewFormat(p)) return newFormatStatus(p)
   if (p.closedAt) return { label: 'Closed', tone: 'green' }
   const s = currentStep(p)
   if (s) {
@@ -644,9 +646,15 @@ export function prodStatus(p: Production): Status {
   return { label: 'Ready to send', tone: 'amber' }
 }
 
-export const isWaitingCheck = (p: Production) => !p.closedAt && currentStep(p)?.status === 'submitted'
-export const isReadyToSend = (p: Production) => !p.closedAt && !p.current
-export const neverSent = (p: Production) => p.steps.every((s) => s.status === 'not_started')
+export const isWaitingCheck = (p: Production) =>
+  !p.closedAt &&
+  (isNewFormat(p)
+    ? cuttingsOf(p).some((c) => c.status === 'submitted') || issuesOf(p).some((i) => i.status === 'submitted')
+    : currentStep(p)?.status === 'submitted')
+export const isReadyToSend = (p: Production) =>
+  !p.closedAt && (isNewFormat(p) ? partsReadyForNext(p).length > 0 || cuttingsOf(p).some((c) => c.status === 'notSent') : !p.current)
+export const neverSent = (p: Production) =>
+  isNewFormat(p) ? cuttingsOf(p).every((c) => c.status === 'notSent') : p.steps.every((s) => s.status === 'not_started')
 
 export interface SendOption {
   unit: UnitId
@@ -1010,7 +1018,7 @@ export function rawMaterialByUnit(db: DB, p: Production): {
   hasM: boolean
   hasMixedUnits: boolean
 } {
-  const entries = cuttingEntriesOf(p)
+  const entries = cuttingEntriesOf(p).filter((e) => !e.isEndBitsTask)
   const hasKg = entries.some((e) => e.measure === 'kg')
   const hasM = entries.some((e) => e.measure === 'm')
   const sumUnit = (unit: Measure): RawMaterial => {
@@ -1429,6 +1437,37 @@ export function finishedGoods(db: DB): FinishedRow[] {
       if (dispatched) mv.dispatched[c.size] = (mv.dispatched[c.size] ?? 0) + c.pcs
       map.set(key, row)
     }
+  }
+  // New format: packing receipts by colour (from the cutting) and size, once the packing issue is confirmed
+  for (const p of db.productions) {
+    if (!isNewFormat(p)) continue
+    const cutStyle = (cid: string) => {
+      const c = cuttingsOf(p).find((x) => x.id === cid)
+      return { c, style: c ? [c.styleSnapshot.styleName, c.styleSnapshot.styleId].filter((x) => x?.trim()).join(' / ') : '' }
+    }
+    const add = (iss: (typeof p.issues & object)[number], kind: 'packed' | 'dispatched') => {
+      for (const r of iss.receipts)
+        for (const l of r.bySize) {
+          const { c, style } = cutStyle(l.cuttingId)
+          if (!c || !l.pcs) continue
+          const key = `${style.toLowerCase()}|${c.colour.trim().toLowerCase()}`
+          const row = map.get(key) ?? { key, style, colour: c.colour.trim(), packed: {}, dispatched: {}, inHand: {}, moves: [] }
+          if (kind === 'dispatched' && !map.has(key)) continue
+          row[kind][l.size] = (row[kind][l.size] ?? 0) + l.pcs
+          let mv = row.moves.find((m) => m.production.id === p.id)
+          if (!mv) {
+            mv = { production: p, packed: {}, dispatched: {} }
+            row.moves.push(mv)
+          }
+          mv[kind][l.size] = (mv[kind][l.size] ?? 0) + l.pcs
+          if (kind === 'packed') mv.packedAt = iss.confirmedAt
+          else mv.dispatchedAt = iss.confirmedAt
+          map.set(key, row)
+        }
+    }
+    const confirmed = issuesOf(p).filter((i) => i.status === 'confirmed')
+    confirmed.filter((i) => i.section === 'packing').forEach((i) => add(i, 'packed'))
+    confirmed.filter((i) => i.section === 'dispatch').forEach((i) => add(i, 'dispatched'))
   }
   return [...map.values()]
     .map((r) => {
@@ -1880,9 +1919,13 @@ export function costBreakdown(db: DB, p: Production): CostBreakdown {
   }
 
   // Multi-cutting production: calculate every cutting entry independently, never mixing kg & m, then aggregate money & garment pieces
+  // Exclude End Bits tasks from issued/fabric pool totals so reused end bits are never double-counted as fresh issued stock
   const byCutting = entries.map((e) => cuttingEntryCostBreakdown(db, p, e, { includeRuntimeSteps: false }))
+  const freshEntries = entries.filter((e) => !e.isEndBitsTask)
+  const freshIdSet = new Set(freshEntries.map((e) => e.id))
+  const freshByCutting = byCutting.filter((c) => freshIdSet.has(c.entryId))
   const sumUnit = (unit: Measure): UnitCostTotals => {
-    const sub = byCutting.filter((e) => e.measure === unit)
+    const sub = freshByCutting.filter((e) => e.measure === unit)
     return {
       issued: round2(sub.reduce((s, e) => s + e.issued, 0)),
       wastage: round2(sub.reduce((s, e) => s + e.wastage, 0)),
@@ -1894,15 +1937,15 @@ export function costBreakdown(db: DB, p: Production): CostBreakdown {
     }
   }
   const byUnit = { kg: sumUnit('kg'), m: sumUnit('m') }
-  const hasMixedUnits = byCutting.some((e) => e.measure === 'kg') && byCutting.some((e) => e.measure === 'm')
+  const hasMixedUnits = freshByCutting.some((e) => e.measure === 'kg') && freshByCutting.some((e) => e.measure === 'm')
   const primaryUnitTotals = byUnit[p.measure]
-  const cutEntries = byCutting.filter((e) => e.pieces > 0)
+  const cutEntries = freshByCutting.filter((e) => e.pieces > 0)
   const pieces = round2(cutEntries.reduce((s, e) => s + e.pieces, 0))
   const total = round2(cutEntries.reduce((s, e) => s + e.total, 0))
   const totalWithoutWastage = round2(cutEntries.reduce((s, e) => s + e.totalWithoutWastage, 0))
-  const fabric = round2(byCutting.reduce((s, e) => s + e.fabric, 0))
-  const fabricWithoutWastage = round2(byCutting.reduce((s, e) => s + e.fabricWithoutWastage, 0))
-  const wastageCost = round2(byCutting.reduce((s, e) => s + e.wastageCost, 0))
+  const fabric = round2(freshByCutting.reduce((s, e) => s + e.fabric, 0))
+  const fabricWithoutWastage = round2(freshByCutting.reduce((s, e) => s + e.fabricWithoutWastage, 0))
+  const wastageCost = round2(freshByCutting.reduce((s, e) => s + e.wastageCost, 0))
   const bomTotal = round2(cutEntries.reduce((s, e) => s + e.bomTotal, 0))
   const chargesTotal = round2(cutEntries.reduce((s, e) => s + e.chargesTotal, 0))
   const cutFabric = round2(cutEntries.reduce((s, e) => s + e.fabric, 0))
@@ -1950,3 +1993,5 @@ export function costBreakdown(db: DB, p: Production): CostBreakdown {
 
 const emptyChargesForFallback = (): Charges =>
   Object.fromEntries(CHARGE_KEYS.map((k) => [k, 0])) as Charges
+
+export * from './flow'

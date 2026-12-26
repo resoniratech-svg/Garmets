@@ -12,6 +12,7 @@ export interface UnitInfo {
 export const UNITS: UnitInfo[] = [
   { id: 'cutting', name: 'Cutting Master', short: 'Cutting', tag: 'bg-orange-50 text-orange-800 border-orange-200', dot: 'bg-orange-500' },
   { id: 'stitching', name: 'Stitching Unit', short: 'Stitching', tag: 'bg-blue-50 text-blue-800 border-blue-200', dot: 'bg-blue-500' },
+  { id: 'khaja', name: 'Khaja Button Unit', short: 'Khaja Button', tag: 'bg-amber-50 text-amber-800 border-amber-200', dot: 'bg-amber-500' },
   { id: 'printing', name: 'Printing Unit', short: 'Printing', tag: 'bg-purple-50 text-purple-800 border-purple-200', dot: 'bg-purple-500' },
   { id: 'embroidery', name: 'Embroidery Unit', short: 'Embroidery', tag: 'bg-pink-50 text-pink-800 border-pink-200', dot: 'bg-pink-500' },
   { id: 'washing', name: 'Washing Unit', short: 'Washing', tag: 'bg-cyan-50 text-cyan-800 border-cyan-200', dot: 'bg-cyan-500' },
@@ -22,6 +23,11 @@ export const UNITS: UnitInfo[] = [
 ]
 
 export const UNIT_IDS = UNITS.map((u) => u.id)
+
+/** New format: sections in the order the owner sees them. Cutting first, Dispatching always last. */
+export const SECTION_ORDER: UnitId[] = ['cutting', 'printing', 'embroidery', 'stitching', 'khaja', 'washing', 'checking', 'steam', 'packing', 'dispatch']
+/** Sections a cutting can be sent to after cutting */
+export const NEXT_SECTIONS: UnitId[] = SECTION_ORDER.filter((s) => s !== 'cutting')
 
 export function unitInfo(id: UnitId): UnitInfo {
   return UNITS.find((u) => u.id === id)!
@@ -107,9 +113,9 @@ export const WORK_FIELDS: { key: WorkTextKey; label: string; numeric: boolean; r
   { key: 'laySize', label: 'Lay Marking Size (meters)', numeric: false },
   { key: 'layAvg', label: 'Lay Marking Avg', numeric: true },
   { key: 'onePiece', label: 'One Piece Avg', numeric: true },
-  { key: 'prodQty', label: 'Production Qty', numeric: true, required: true },
-  { key: 'consumed', label: 'Production Consumed Qty (raw qty)', numeric: true },
-  { key: 'wastage', label: 'Production Wastage', numeric: true },
+  { key: 'prodQty', label: 'Cutting Quantity', numeric: true, required: true },
+  { key: 'consumed', label: 'Consumed Fabric', numeric: true },
+  { key: 'wastage', label: 'Balance', numeric: true },
 ]
 
 export const EMPTY_FORM: WorkForm = {
@@ -212,6 +218,7 @@ export function chargeLabel(key: string, customLabel?: string): string {
 const UNIT_TO_CHARGE_KEY: Partial<Record<UnitId, ChargeKey>> = {
   cutting: 'cutting',
   stitching: 'stitching',
+  khaja: 'khajaButton',
   printing: 'printing',
   embroidery: 'embroidery',
   washing: 'washing',
@@ -241,6 +248,25 @@ export const emptyProcessCharges = (c?: Partial<Charges>): ProcessChargeConfig[]
     basis: 'per_piece' as ChargeBasis,
     doneBy: 'own',
   }))
+
+export const CUTTING_STATUS_META: Record<string, { label: string; tone: 'grey' | 'indigo' | 'amber' | 'green' | 'red' }> = {
+  draft: { label: 'Draft', tone: 'grey' },
+  assigned: { label: 'Assigned', tone: 'indigo' },
+  in_progress: { label: 'In Progress', tone: 'amber' },
+  completed: { label: 'Completed', tone: 'green' },
+  reconciliation_pending: { label: 'Pending Reconciliation', tone: 'amber' },
+  approved: { label: 'Approved', tone: 'green' },
+}
+
+export const DEPT_STATUS_META: Record<string, { label: string; tone: 'grey' | 'indigo' | 'amber' | 'green' | 'red' }> = {
+  waiting_assignment: { label: 'Waiting for Assignment', tone: 'grey' },
+  assigned: { label: 'Assigned', tone: 'indigo' },
+  in_progress: { label: 'In Progress', tone: 'amber' },
+  partially_completed: { label: 'Partially Completed', tone: 'amber' },
+  completed: { label: 'Completed', tone: 'green' },
+  pending_quantity: { label: 'Pending Quantity', tone: 'amber' },
+  exception: { label: 'Rejected / Exception', tone: 'red' },
+}
 
 export const emptyCharges = (): Charges => ({
   cutting: 0,

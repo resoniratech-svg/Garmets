@@ -1,3 +1,4 @@
+import { withFlowDemo } from './flowDemo'
 import { emptyCharges } from './constants'
 import { buildInitialMasters } from './mastersSeed'
 import { finYear, round2 } from './format'
@@ -177,6 +178,13 @@ export function seedVendorRates(updatedAt = new Date().toISOString().slice(0, 16
 export const PERMANENT_4COL_INWARD_ID = 'in_perm_4col'
 
 /** Permanent default 4-colour 23-roll inward (Biscuit, Black, Airforce, Mehendi — 596.92 kg, fully available). */
+export const DEFAULT_CLOTH_SWATCHES: Record<string, string> = {
+  biscuit: '/swatches/biscuit.jpg',
+  black: '/swatches/black.jpg',
+  airforce: '/swatches/airforce.jpg',
+  mehendi: '/swatches/mehendi.jpg',
+}
+
 export function buildPermanentFourColourInward(): Inward {
   const grd = daysAgo(0).slice(0, 10)
   const fabId = 'fb_perm_4col_1'
@@ -239,7 +247,7 @@ export function buildPermanentFourColourInward(): Inward {
     billAmount,
     billUnit: 'kg',
     billQty,
-    fabrics: [{ id: fabId, name: 'ZURIC 4 way lycra', price: 245, gsm: '220', width: '58' }],
+    fabrics: [{ id: fabId, name: 'ZURIC 4 way lycra', price: 245, gsm: '220', width: '58', image: '/swatches/biscuit.jpg' }],
     pieces,
     createdAt: daysAgo(0),
     fabric: 'ZURIC 4 way lycra',
@@ -248,7 +256,8 @@ export function buildPermanentFourColourInward(): Inward {
   }
 }
 
-export function buildDemo(): DB {
+/** Old-format demo (before the cuttings flow) */
+function buildBaseDemo(): DB {
   seq = 0
   const tirupathi = inward(
     1515,
@@ -610,15 +619,20 @@ export function buildDemo(): DB {
     nextIssue: 212,
     styles: [],
     vendorRates: seedVendorRates(daysAgo(1)),
+    colourImages: { ...DEFAULT_CLOTH_SWATCHES },
     masters: buildInitialMasters(),
     version: 6,
   }
 }
 
 /** Reset data with all inwards 100% available (no stock pre-used by demo productions). */
+export function buildDemo(): DB {
+  return withFlowDemo(buildBaseDemo())
+}
+
 export function buildFullAvailableDemo(): DB {
-  const base = buildDemo()
-  return {
+  const base = buildBaseDemo()
+  return withFlowDemo({
     ...base,
     inwards: base.inwards
       .filter((inw) => inw.kind !== 'balanceReturn')
@@ -629,5 +643,5 @@ export function buildFullAvailableDemo(): DB {
     productions: [],
     nextProduction: 1,
     nextIssue: 100,
-  }
+  })
 }

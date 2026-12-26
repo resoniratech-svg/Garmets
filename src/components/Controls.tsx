@@ -1531,12 +1531,12 @@ export function PackedGridEditor({ value, onChange, prodQty }: { value: GridDraf
       </div>
       <div className="mt-3">
         {!prodQty.trim() ? (
-          <Badge tone="grey">Enter Production QTY above</Badge>
+          <Badge tone="grey">Enter Cutting Quantity above</Badge>
         ) : round2(grand) === round2(want) ? (
-          <Badge tone="green">✓ Total {num(grand)} = Production QTY</Badge>
+          <Badge tone="green">✓ Total {num(grand)} = Cutting Quantity</Badge>
         ) : (
           <Badge tone="red">
-            Colour &amp; size total {num(grand)} ≠ Production QTY {num(want)}
+            Colour &amp; size total {num(grand)} ≠ Cutting Quantity {num(want)}
           </Badge>
         )}
       </div>

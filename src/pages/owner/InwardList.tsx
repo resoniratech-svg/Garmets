@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { CheckLine } from '../../components/shared'
 import { ActionBar, Button, DataList, EmptyState, PageTitle, useRun } from '../../components/ui'
@@ -28,8 +29,31 @@ const fabricNames = (i: Inward) => {
   return names.length ? names.join(', ') : i.fabric || '—'
 }
 
+const inwardThumbs = (i: Inward, colourImages: Record<string, string>): { src: string; alt: string }[] => {
+  const seen = new Set<string>()
+  const out: { src: string; alt: string }[] = []
+  for (const pc of i.pieces) {
+    const col = (pc.colour ?? '').trim()
+    const key = col.toLowerCase()
+    const src = key ? colourImages[key] : undefined
+    if (src && !seen.has(src)) {
+      seen.add(src)
+      out.push({ src, alt: col || 'Cloth' })
+    }
+  }
+  for (const f of i.fabrics ?? []) {
+    if (f.image && !seen.has(f.image)) {
+      seen.add(f.image)
+      out.push({ src: f.image, alt: f.name })
+    }
+  }
+  return out.slice(0, 4)
+}
+
 export default function InwardList() {
   const { db, deleteInward } = useData()
+  const colourImages = db.colourImages ?? {}
+  const [preview, setPreview] = useState<{ src: string; alt: string } | null>(null)
   const navigate = useNavigate()
   const run = useRun()
   // fabric put back from productions is in Fabric Master (Stock), not in this list
@@ -79,7 +103,31 @@ export default function InwardList() {
               label: 'Fabrics',
               cell: (i) => {
                 const u = inwardUnit(i)
-                return `${fabricNames(i)} (${u === 'kg' ? 'Kgs' : 'Meters'})`
+                const thumbs = inwardThumbs(i, colourImages)
+                return (
+                  <div className="flex items-center gap-2">
+                    {thumbs.length > 0 && (
+                      <div className="flex shrink-0 -space-x-1.5">
+                        {thumbs.map((t) => (
+                          <img
+                            key={t.src}
+                            src={t.src}
+                            alt={t.alt}
+                            title={`Click to view ${t.alt}`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setPreview(t)
+                            }}
+                            className="size-7 cursor-zoom-in rounded-md border border-white object-cover shadow-sm transition hover:z-10 hover:scale-110"
+                          />
+                        ))}
+                      </div>
+                    )}
+                    <span>
+                      {fabricNames(i)} ({u === 'kg' ? 'Kgs' : 'Meters'})
+                    </span>
+                  </div>
+                )
               },
             },
             {
@@ -171,6 +219,31 @@ export default function InwardList() {
           {newBtn}
         </ActionBar>
       </div>
+      {preview && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setPreview(null)}
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
+        >
+          <div onClick={(e) => e.stopPropagation()} className="relative w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+              <span className="text-sm font-bold tracking-wide text-slate-900">{preview.alt}</span>
+              <button
+                type="button"
+                aria-label="Close preview"
+                onClick={() => setPreview(null)}
+                className="grid size-8 place-items-center rounded-lg text-xl leading-none text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                ×
+              </button>
+            </div>
+            <div className="flex items-center justify-center bg-slate-100 p-4">
+              <img src={preview.src} alt={preview.alt} className="max-h-[75dvh] w-full rounded-xl object-contain" />
+            </div>
+          </div>
+        </div>
+      )}
     </>
   )
 }

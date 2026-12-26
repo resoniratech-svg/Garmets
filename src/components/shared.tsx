@@ -1,4 +1,4 @@
-import type { ChangeEvent } from 'react'
+import { useEffect, useState, type ChangeEvent } from 'react'
 import { Link } from 'react-router'
 import { productionTypeInfo, resolveColourSwatchHex, WORK_FIELDS } from '../data/constants'
 import { checkQty, prodStatus, productionTypeOf, summarizeColourCuttings } from '../data/derived'
@@ -96,9 +96,9 @@ export function ColourCuttingOutputView({
                     <th className="whitespace-nowrap border-r border-slate-300 px-2 py-1.5 text-right">Weight (kg)</th>
                     <th className="whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right">Lay QTY</th>
                     <th className="whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right">1-Pc Avg</th>
-                    <th className="whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right">Prod Qty</th>
-                    <th className="whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right">Consumed</th>
-                    <th className="whitespace-nowrap px-2 py-1.5 text-right">Wastage</th>
+                    <th className="whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right">Cutting Quantity</th>
+                    <th className="whitespace-nowrap border-r border-slate-200 px-2 py-1.5 text-right">Consumed Fabric</th>
+                    <th className="whitespace-nowrap px-2 py-1.5 text-right">Balance</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -174,9 +174,9 @@ export function ColourCuttingOutputView({
           <span className="text-indigo-700">
             1-Pc Avg: {summary.overallOnePieceGrams > 0 ? `${summary.overallOnePieceGrams.toFixed(2)} grams` : '—'}
           </span>
-          <span className="text-slate-900">Production Qty: {num(summary.totalProdQty)} pieces</span>
-          <span className="text-slate-900">Consumed: {summary.totalConsumedQty.toFixed(3)} kg</span>
-          <span className="text-emerald-700">Wastage / Bal: {summary.totalBalanceWastage.toFixed(3)} kg</span>
+          <span className="text-slate-900">Cutting Quantity: {num(summary.totalProdQty)} pieces</span>
+          <span className="text-slate-900">Consumed Fabric: {summary.totalConsumedQty.toFixed(3)} kg</span>
+          <span className="text-emerald-700">Balance: {summary.totalBalanceWastage.toFixed(3)} kg</span>
         </div>
       )}
     </div>
@@ -235,7 +235,7 @@ export function WorkFormView({ form, colourImages }: { form?: WorkForm; colourIm
                   <th className="px-2.5 py-1.5">Sizes</th>
                   <th className="px-2.5 py-1.5 text-right">Raw Taken</th>
                   <th className="px-2.5 py-1.5 text-right">Pieces</th>
-                  <th className="px-2.5 py-1.5 text-right">Consumed</th>
+                  <th className="px-2.5 py-1.5 text-right">Consumed Fabric</th>
                   <th className="px-2.5 py-1.5 text-right">Scrap</th>
                   <th className="px-2.5 py-1.5 text-right">Leftover</th>
                 </tr>
@@ -317,8 +317,18 @@ export function FabricSwatch({
   onClear?: () => void
 }) {
   const [baseHex, shadeHex] = resolveColourSwatchHex(colour)
+  const [previewOpen, setPreviewOpen] = useState(false)
   const label = (colour || 'Colour').trim().toUpperCase()
   const boxCls = size === 'sm' ? 'size-12 rounded-xl' : size === 'compact' ? 'size-20 rounded-xl' : 'size-28 sm:size-32 rounded-2xl'
+
+  useEffect(() => {
+    if (!previewOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [previewOpen])
 
   const handleFile = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -335,9 +345,21 @@ export function FabricSwatch({
 
   return (
     <div className="flex shrink-0 flex-col items-center gap-2">
-      <div className={`group relative overflow-hidden border border-slate-200/80 shadow-sm ${boxCls}`} style={{ backgroundColor: baseHex }}>
+      <div
+        className={`group relative overflow-hidden border border-slate-200/80 shadow-sm ${boxCls} ${image ? 'cursor-zoom-in' : ''}`}
+        style={{ backgroundColor: baseHex }}
+        title={image ? `Click to view ${label}` : undefined}
+        onClick={
+          image
+            ? (e) => {
+                e.stopPropagation()
+                setPreviewOpen(true)
+              }
+            : undefined
+        }
+      >
         {image ? (
-          <img src={image} alt={label} className="size-full object-cover" />
+          <img src={image} alt={label} className="size-full object-cover transition group-hover:scale-105" />
         ) : (
           <svg viewBox="0 0 120 120" className="size-full" aria-hidden="true">
             <defs>
@@ -366,6 +388,7 @@ export function FabricSwatch({
         {onUpload && (
           <label
             title={image ? 'Change colour image' : 'Upload colour photo (saved for reuse)'}
+            onClick={(e) => e.stopPropagation()}
             className="absolute inset-x-1.5 bottom-1.5 flex cursor-pointer items-center justify-center rounded-lg bg-slate-900/70 px-2 py-1 text-[10px] font-semibold text-white opacity-0 backdrop-blur-xs transition group-hover:opacity-100"
           >
             {image ? 'Change photo' : 'Upload photo'}
@@ -375,7 +398,10 @@ export function FabricSwatch({
         {image && onClear && (
           <button
             type="button"
-            onClick={onClear}
+            onClick={(e) => {
+              e.stopPropagation()
+              onClear()
+            }}
             title="Use colour swatch instead"
             className="absolute right-1.5 top-1.5 hidden size-5 items-center justify-center rounded-full bg-slate-900/75 text-xs font-bold text-white group-hover:flex"
           >
@@ -387,6 +413,38 @@ export function FabricSwatch({
         <span className="max-w-32 text-center text-xs font-extrabold tracking-wider text-slate-900 break-words">
           {label}
         </span>
+      )}
+      {previewOpen && image && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${label} image preview`}
+          onClick={(e) => {
+            e.stopPropagation()
+            setPreviewOpen(false)
+          }}
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-lg w-full overflow-hidden rounded-2xl bg-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+              <span className="text-sm font-bold tracking-wide text-slate-900">{label}</span>
+              <button
+                type="button"
+                aria-label="Close preview"
+                onClick={() => setPreviewOpen(false)}
+                className="grid size-8 place-items-center rounded-lg text-xl leading-none text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                ×
+              </button>
+            </div>
+            <div className="flex items-center justify-center bg-slate-100 p-4">
+              <img src={image} alt={label} className="max-h-[75dvh] w-full rounded-xl object-contain" />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )

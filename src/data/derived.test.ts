@@ -387,7 +387,7 @@ describe('v5 → v6 data migration', () => {
     } as unknown as DB
 
     const upgraded = migrate(structuredClone(oldDb))
-    expect(upgraded.version).toBe(6)
+    expect(upgraded.version).toBe(7)
     const inw = upgraded.inwards[0]
     expect(inw.grd).toBe('2026-01-10')
     expect(inw.supplierLocation).toBe('Tiruppur')
@@ -959,9 +959,10 @@ describe('Colour-wise Cutting Master calculations', () => {
     expect(perm.pieces.every((p) => p.usedQty === 0)).toBe(true)
 
     const full = buildFullAvailableDemo()
-    expect(full.productions).toEqual([])
+    // Only the new-format demo production P-0020 (Dot Net) remains; every other inward is 100% available
+    expect(full.productions.map((p) => p.no)).toEqual(['P-0020'])
     expect(full.inwards.some((i) => i.id === PERMANENT_4COL_INWARD_ID)).toBe(true)
-    expect(full.inwards.every((i) => i.pieces.every((p) => p.usedQty === 0))).toBe(true)
+    expect(full.inwards.filter((i) => i.fabrics[0]?.name !== 'Dot Net').every((i) => i.pieces.every((p) => p.usedQty === 0))).toBe(true)
   })
 
   it('produces distinct with-wastage vs without-wastage costs when colour cutting remainder is recorded as wastage', () => {

@@ -362,6 +362,17 @@ function BomEditor({
                 </tr>
               ))}
             </tbody>
+            <tfoot>
+              <tr className="border-t border-slate-200">
+                <td colSpan={4} className="py-2.5 pr-2 text-right text-sm font-bold text-slate-700">
+                  Total Material Cost
+                </td>
+                <td className="px-2 py-2.5 text-right text-sm font-extrabold text-emerald-700">
+                  {money(totalA)}
+                </td>
+                <td />
+              </tr>
+            </tfoot>
           </table>
         </div>
       </Card>

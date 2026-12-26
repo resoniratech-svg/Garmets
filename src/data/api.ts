@@ -31,6 +31,7 @@ import type {
   AssignmentHistoryItem,
   BomRow,
   BomTemplate,
+  BomTemplateSizeRow,
   ChargeBasis,
   ChargeKey,
   Charges,
@@ -1580,7 +1581,17 @@ export function saveBomTemplate(db: DB, input: Omit<BomTemplate, 'id'>, id?: str
       .map((r) => ({ id: r.id || uid(), name: r.name.trim(), qty: round2(r.qty || 0), rate: round2(r.rate || 0) }))
       .filter((r) => r.name),
     sizePrices: input.sizePrices
-      .map((s) => ({ id: s.id || uid(), sizeLabel: s.sizeLabel.trim(), fabAvg: round3(s.fabAvg || 0) }))
+      .map((s) => {
+        const row: BomTemplateSizeRow = {
+          id: s.id || uid(),
+          sizeLabel: s.sizeLabel.trim(),
+          fabAvg: Number((s.fabAvg || 0).toFixed(4)),
+        }
+        if (s.rmCost != null && Number.isFinite(s.rmCost)) row.rmCost = round2(s.rmCost)
+        if (s.abcAmount != null && Number.isFinite(s.abcAmount)) row.abcAmount = round2(s.abcAmount)
+        if (s.landingPrice != null && Number.isFinite(s.landingPrice)) row.landingPrice = round2(s.landingPrice)
+        return row
+      })
       .filter((s) => s.sizeLabel),
   }
   if (id) {

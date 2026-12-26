@@ -169,6 +169,43 @@ function BomEditor({
   const [sizePrices, setSizePrices] = useState<BomTemplateSizeRow[]>(() =>
     initial ? initial.sizePrices.map((r) => ({ ...r })) : [],
   )
+  type SizeNumKey = 'fabAvg' | 'rmCost' | 'abcAmount' | 'landingPrice'
+  const [sizeDrafts, setSizeDrafts] = useState<Record<string, Partial<Record<SizeNumKey, string>>>>(() => {
+    const out: Record<string, Partial<Record<SizeNumKey, string>>> = {}
+    for (const r of initial?.sizePrices ?? []) {
+      out[r.id] = {
+        fabAvg: r.fabAvg ? String(r.fabAvg) : '',
+        rmCost: r.rmCost != null ? String(r.rmCost) : '',
+        abcAmount: r.abcAmount != null ? String(r.abcAmount) : '',
+        landingPrice: r.landingPrice != null ? String(r.landingPrice) : '',
+      }
+    }
+    return out
+  })
+
+  const getSizeDraft = (row: BomTemplateSizeRow, key: SizeNumKey) => {
+    const entry = sizeDrafts[row.id]
+    if (entry && key in entry) return entry[key] ?? ''
+    if (key === 'fabAvg') return row.fabAvg ? String(row.fabAvg) : ''
+    return row[key] != null ? String(row[key]) : ''
+  }
+
+  const setSizeNum = (id: string, key: SizeNumKey, raw: string) => {
+    setSizeDrafts((prev) => ({ ...prev, [id]: { ...prev[id], [key]: raw } }))
+    const trimmed = raw.trim()
+    setSizePrices((p) =>
+      p.map((x) => {
+        if (x.id !== id) return x
+        if (key === 'fabAvg') return { ...x, fabAvg: trimmed === '' || trimmed === '.' ? 0 : toNum(trimmed) }
+        if (trimmed === '' || trimmed === '.') {
+          const copy = { ...x }
+          delete copy[key]
+          return copy
+        }
+        return { ...x, [key]: toNum(trimmed) }
+      }),
+    )
+  }
 
   const totalA = sumItems(materials)
   const totalB = sumItems(jobWork)
@@ -374,7 +411,11 @@ function BomEditor({
           <Button
             variant="secondary"
             className="!min-h-9 !px-3 text-sm"
-            onClick={() => setSizePrices((p) => [...p, { id: uid(), sizeLabel: '', fabAvg: 0 }])}
+            onClick={() => {
+              const id = uid()
+              setSizePrices((p) => [...p, { id, sizeLabel: '', fabAvg: 0 }])
+              setSizeDrafts((d) => ({ ...d, [id]: { fabAvg: '', rmCost: '', abcAmount: '', landingPrice: '' } }))
+            }}
           >
             + Add Size
           </Button>
@@ -383,56 +424,92 @@ function BomEditor({
         {sizePrices.length === 0 ? (
           <p className="text-sm text-slate-500">No size rows added. Click "+ Add Size" to calculate size-wise landing price.</p>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[540px] text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 text-left text-xs font-semibold uppercase text-slate-500">
-                  <th className="py-2 pr-2">Size Wise</th>
-                  <th className="w-28 py-2 px-2">FAB AVG</th>
-                  <th className="w-32 py-2 px-2 text-right">R/M Cost</th>
-                  <th className="w-36 py-2 px-2 text-right">A+B+C Amount</th>
-                  <th className="w-32 py-2 px-2 text-right">Landing Price</th>
-                  <th className="w-10" />
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {sizePrices.map((row) => {
-                  const rmCost = round2((row.fabAvg || 0) * fabRateNum)
-                  const landing = round2(rmCost + grandABC)
-                  return (
-                    <tr key={row.id}>
-                      <td className="py-1.5 pr-2">
-                        <Input
-                          className="!min-h-9 text-sm"
-                          value={row.sizeLabel}
-                          placeholder="e.g. 20.22.24"
-                          onChange={(e) => setSizePrices((p) => p.map((x) => (x.id === row.id ? { ...x, sizeLabel: e.target.value } : x)))}
-                        />
-                      </td>
-                      <td className="px-2 py-1.5">
-                        <NumInput
-                          className="!min-h-9 text-sm"
-                          value={String(row.fabAvg)}
-                          onValue={(v) => setSizePrices((p) => p.map((x) => (x.id === row.id ? { ...x, fabAvg: toNum(v) } : x)))}
-                        />
-                      </td>
-                      <td className="px-2 py-1.5 text-right text-slate-700">{money(rmCost)}</td>
-                      <td className="px-2 py-1.5 text-right text-slate-700">{money(grandABC)}</td>
-                      <td className="px-2 py-1.5 text-right font-bold text-indigo-700">{money(landing)}</td>
-                      <td className="py-1.5 text-center">
-                        <button
-                          type="button"
-                          onClick={() => setSizePrices((p) => p.filter((x) => x.id !== row.id))}
-                          className="rounded px-2 py-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                        >
-                          ×
-                        </button>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+          <div className="space-y-2">
+            <p className="text-xs text-slate-500">
+              Decimals supported in all fields. Leave R/M Cost, A+B+C Amount, or Landing Price blank to auto-calculate, or type any value directly.
+            </p>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[640px] text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left text-xs font-semibold uppercase text-slate-500">
+                    <th className="py-2 pr-2">Size Wise</th>
+                    <th className="w-28 py-2 px-2">FAB AVG</th>
+                    <th className="w-32 py-2 px-2 text-right">R/M Cost</th>
+                    <th className="w-36 py-2 px-2 text-right">A+B+C Amount</th>
+                    <th className="w-32 py-2 px-2 text-right">Landing Price</th>
+                    <th className="w-10" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {sizePrices.map((row) => {
+                    const autoRm = round2((row.fabAvg || 0) * fabRateNum)
+                    const effectiveRm = row.rmCost != null ? row.rmCost : autoRm
+                    const effectiveAbc = row.abcAmount != null ? row.abcAmount : grandABC
+                    const autoLanding = round2(effectiveRm + effectiveAbc)
+                    return (
+                      <tr key={row.id}>
+                        <td className="py-1.5 pr-2">
+                          <Input
+                            className="!min-h-9 text-sm"
+                            value={row.sizeLabel}
+                            placeholder="e.g. 20.22.24"
+                            onChange={(e) => setSizePrices((p) => p.map((x) => (x.id === row.id ? { ...x, sizeLabel: e.target.value } : x)))}
+                          />
+                        </td>
+                        <td className="px-2 py-1.5">
+                          <NumInput
+                            className="!min-h-9 text-sm"
+                            placeholder="0.00"
+                            value={getSizeDraft(row, 'fabAvg')}
+                            onValue={(v) => setSizeNum(row.id, 'fabAvg', v)}
+                          />
+                        </td>
+                        <td className="px-2 py-1.5">
+                          <NumInput
+                            className="!min-h-9 text-right text-sm"
+                            placeholder={String(autoRm)}
+                            value={getSizeDraft(row, 'rmCost')}
+                            onValue={(v) => setSizeNum(row.id, 'rmCost', v)}
+                          />
+                        </td>
+                        <td className="px-2 py-1.5">
+                          <NumInput
+                            className="!min-h-9 text-right text-sm"
+                            placeholder={String(grandABC)}
+                            value={getSizeDraft(row, 'abcAmount')}
+                            onValue={(v) => setSizeNum(row.id, 'abcAmount', v)}
+                          />
+                        </td>
+                        <td className="px-2 py-1.5">
+                          <NumInput
+                            className="!min-h-9 text-right text-sm font-bold text-indigo-700"
+                            placeholder={String(autoLanding)}
+                            value={getSizeDraft(row, 'landingPrice')}
+                            onValue={(v) => setSizeNum(row.id, 'landingPrice', v)}
+                          />
+                        </td>
+                        <td className="py-1.5 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSizePrices((p) => p.filter((x) => x.id !== row.id))
+                              setSizeDrafts((d) => {
+                                const next = { ...d }
+                                delete next[row.id]
+                                return next
+                              })
+                            }}
+                            className="rounded px-2 py-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          >
+                            ×
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </Card>

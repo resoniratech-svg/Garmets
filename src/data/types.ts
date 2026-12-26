@@ -821,6 +821,9 @@ export interface BomTemplateSizeRow {
   id: string
   sizeLabel: string
   fabAvg: number
+  rmCost?: number
+  abcAmount?: number
+  landingPrice?: number
 }
 
 export interface BomTemplate {

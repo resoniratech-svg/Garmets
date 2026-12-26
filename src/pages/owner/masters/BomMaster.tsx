@@ -53,15 +53,14 @@ export default function BomMaster() {
             const totalC = sumItems(b.additionalCharges)
             const isSel = !creating && active?.id === b.id
             return (
-              <button
+              <div
                 key={b.id}
-                type="button"
                 onClick={() => {
                   setCreating(false)
                   setSelectedId(b.id)
                 }}
                 className={cx(
-                  'rounded-xl border px-4 py-2.5 text-left transition',
+                  'cursor-pointer rounded-xl border px-4 py-2.5 text-left transition',
                   isSel
                     ? 'border-indigo-500 bg-indigo-50 ring-2 ring-indigo-200'
                     : 'border-slate-200 bg-white hover:border-indigo-300',
@@ -72,7 +71,34 @@ export default function BomMaster() {
                   <span>{[b.productCategory, b.productType, b.fabricType].filter(Boolean).join(' · ')}</span>
                   <Badge tone="indigo">A+B+C: {money(totalA + totalB + totalC)}</Badge>
                 </div>
-              </button>
+                <div className="mt-2 flex gap-1.5 border-t border-slate-200/70 pt-2" onClick={(e) => e.stopPropagation()}>
+                  <Button
+                    variant="secondary"
+                    className="!min-h-7 !px-2.5 text-[11px]"
+                    onClick={() => {
+                      setCreating(false)
+                      setSelectedId(b.id)
+                      setTimeout(() => document.getElementById('bom-editor-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40)
+                    }}
+                  >
+                    Edit
+                  </Button>
+                  <Button
+                    variant="danger"
+                    className="!min-h-7 !px-2.5 text-[11px]"
+                    onClick={() => {
+                      if (!window.confirm(`Delete BOM "${b.name}"?`)) return
+                      run(() => {
+                        deleteBomTemplate(b.id)
+                        const next = boms.find((x) => x.id !== b.id)
+                        setSelectedId(next?.id ?? null)
+                      }, 'BOM deleted')
+                    }}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              </div>
             )
           })}
         </div>
@@ -178,7 +204,7 @@ function BomEditor({
   }
 
   return (
-    <div className="space-y-5">
+    <div id="bom-editor-card" className="scroll-mt-4 space-y-5">
       {/* Product Details */}
       <Card
         title="Product Details"

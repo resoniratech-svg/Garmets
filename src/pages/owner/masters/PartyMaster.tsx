@@ -153,9 +153,30 @@ function SuppliersSection() {
             { label: 'City / State', cell: (r) => [r.city, r.state].filter(Boolean).join(', ') || '—' },
             { label: 'GST No', cell: (r) => r.gstNo || '—' },
             { label: 'Transport', cell: (r) => r.transportName || '—' },
+            {
+              label: 'Actions',
+              className: 'w-36 text-right',
+              cell: (r) => (
+                <div className="flex justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                  <Button variant="secondary" className="!min-h-8 !px-2.5 text-xs" onClick={() => openEdit(r)}>
+                    Edit
+                  </Button>
+                  <Button
+                    variant="danger"
+                    className="!min-h-8 !px-2.5 text-xs"
+                    onClick={() => {
+                      if (!window.confirm(`Delete supplier "${r.name}"?`)) return
+                      run(() => deleteSupplier(r.id), 'Supplier deleted')
+                    }}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              ),
+            },
           ]}
           card={(r) => (
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <div className="flex items-start justify-between gap-2">
                 <p className="font-bold text-slate-900">{r.name}</p>
                 {r.category && <Badge tone="indigo">{r.category}</Badge>}
@@ -164,6 +185,19 @@ function SuppliersSection() {
                 {[r.mobile, [r.city, r.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ') || '—'}
               </p>
               {r.gstNo && <p className="text-xs text-slate-500">GST: {r.gstNo}</p>}
+              <div className="flex gap-2 border-t border-slate-100 pt-2" onClick={(e) => e.stopPropagation()}>
+                <Button variant="secondary" className="!min-h-8 flex-1 text-xs" onClick={() => openEdit(r)}>Edit</Button>
+                <Button
+                  variant="danger"
+                  className="!min-h-8 flex-1 text-xs"
+                  onClick={() => {
+                    if (!window.confirm(`Delete supplier "${r.name}"?`)) return
+                    run(() => deleteSupplier(r.id), 'Supplier deleted')
+                  }}
+                >
+                  Delete
+                </Button>
+              </div>
             </div>
           )}
         />
@@ -335,14 +369,48 @@ function CustomersSection() {
             { label: 'GST No', cell: (r) => r.gstNo || '—' },
             { label: 'Transport', cell: (r) => r.transport || '—' },
             { label: 'Crossing', cell: (r) => r.crossingTransport || '—' },
+            {
+              label: 'Actions',
+              className: 'w-36 text-right',
+              cell: (r) => (
+                <div className="flex justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                  <Button variant="secondary" className="!min-h-8 !px-2.5 text-xs" onClick={() => openEdit(r)}>
+                    Edit
+                  </Button>
+                  <Button
+                    variant="danger"
+                    className="!min-h-8 !px-2.5 text-xs"
+                    onClick={() => {
+                      if (!window.confirm(`Delete customer "${r.name}"?`)) return
+                      run(() => deleteCustomer(r.id), 'Customer deleted')
+                    }}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              ),
+            },
           ]}
           card={(r) => (
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <p className="font-bold text-slate-900">{r.name}</p>
               <p className="text-sm text-slate-600">
                 {[r.mobile, [r.city, r.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ') || '—'}
               </p>
               {r.gstNo && <p className="text-xs text-slate-500">GST: {r.gstNo}</p>}
+              <div className="flex gap-2 border-t border-slate-100 pt-2" onClick={(e) => e.stopPropagation()}>
+                <Button variant="secondary" className="!min-h-8 flex-1 text-xs" onClick={() => openEdit(r)}>Edit</Button>
+                <Button
+                  variant="danger"
+                  className="!min-h-8 flex-1 text-xs"
+                  onClick={() => {
+                    if (!window.confirm(`Delete customer "${r.name}"?`)) return
+                    run(() => deleteCustomer(r.id), 'Customer deleted')
+                  }}
+                >
+                  Delete
+                </Button>
+              </div>
             </div>
           )}
         />
@@ -507,6 +575,27 @@ function JobUnitsSection() {
                 </div>
               ),
             },
+            {
+              label: 'Actions',
+              className: 'w-36 text-right',
+              cell: (r) => (
+                <div className="flex justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                  <Button variant="secondary" className="!min-h-8 !px-2.5 text-xs" onClick={() => openEdit(r)}>
+                    Edit
+                  </Button>
+                  <Button
+                    variant="danger"
+                    className="!min-h-8 !px-2.5 text-xs"
+                    onClick={() => {
+                      if (!window.confirm(`Delete job unit "${r.unitName}"?`)) return
+                      run(() => deleteJobUnit(r.id), 'Job unit deleted')
+                    }}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              ),
+            },
           ]}
           card={(r) => (
             <div className="space-y-1.5">
@@ -522,6 +611,19 @@ function JobUnitsSection() {
                   {r.workTypes.map((wt) => <Badge key={wt} tone="green">{wt}</Badge>)}
                 </div>
               )}
+              <div className="flex gap-2 border-t border-slate-100 pt-2" onClick={(e) => e.stopPropagation()}>
+                <Button variant="secondary" className="!min-h-8 flex-1 text-xs" onClick={() => openEdit(r)}>Edit</Button>
+                <Button
+                  variant="danger"
+                  className="!min-h-8 flex-1 text-xs"
+                  onClick={() => {
+                    if (!window.confirm(`Delete job unit "${r.unitName}"?`)) return
+                    run(() => deleteJobUnit(r.id), 'Job unit deleted')
+                  }}
+                >
+                  Delete
+                </Button>
+              </div>
             </div>
           )}
         />

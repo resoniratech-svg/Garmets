@@ -20,7 +20,8 @@ export default function Styles() {
   const activeCategory = categoryParam ? decodeURIComponent(categoryParam) : null
   const activeFabric = fabricParam ? decodeURIComponent(fabricParam) : null
   const activeGroup = activeCategory ?? activeFabric
-  const { db } = useData()
+  const { db, deleteStyle } = useData()
+  const run = useRun()
   const navigate = useNavigate()
   const [q, setQ] = useState('')
   const [status, setStatus] = useState('All')
@@ -182,29 +183,67 @@ export default function Styles() {
                   return c > 0 ? <span className="font-semibold whitespace-nowrap text-slate-900">{money(c)}</span> : <span className="text-slate-300">—</span>
                 },
               },
-              { label: '', cell: () => <Icon name="chevron" className="text-slate-400" />, className: 'w-10' },
+              {
+                label: 'Actions',
+                className: 'w-36 text-right',
+                cell: (s) => (
+                  <div className="flex justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                    <Button
+                      variant="secondary"
+                      className="!min-h-8 !px-2.5 text-xs"
+                      onClick={() => navigate(`/product-master/style/${s.id}`)}
+                    >
+                      Edit
+                    </Button>
+                    <Button
+                      variant="danger"
+                      className="!min-h-8 !px-2.5 text-xs"
+                      onClick={() => {
+                        if (!window.confirm(`Delete style "${currentCode(s)}"?`)) return
+                        run(() => deleteStyle(s.id), 'Style deleted')
+                      }}
+                    >
+                      Delete
+                    </Button>
+                  </div>
+                ),
+              },
             ]}
             card={(s) => {
               const b = bomPerPiece(s.bom)
               const c = processChargesSummary({ charges: s.charges, processCharges: s.processCharges, measure: s.fabricPerPieceUnit ?? 'kg' }, 0, 0).perPiece
               return (
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="font-bold text-slate-900">
-                      {currentCode(s)} <span className="text-sm font-medium text-slate-500">· {s.product}</span>
+                <div className="space-y-2">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900">
+                        {currentCode(s)} <span className="text-sm font-medium text-slate-500">· {s.product}</span>
+                      </div>
+                      <div className="text-sm text-slate-600">
+                        {s.fabric || '—'} · {s.sleeves} · {s.pattern || '—'}
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-slate-600">
+                        {s.boxMode && <span>{s.boxMode} pcs / box</span>}
+                        <span>BOM: <b>{b > 0 ? money(b) : '—'}</b></span>
+                        <span>Charges: <b>{c > 0 ? money(c) : '—'}</b></span>
+                      </div>
                     </div>
-                    <div className="text-sm text-slate-600">
-                      {s.fabric || '—'} · {s.sleeves} · {s.pattern || '—'}
-                    </div>
-                    <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-slate-600">
-                      {s.boxMode && <span>{s.boxMode} pcs / box</span>}
-                      <span>BOM: <b>{b > 0 ? money(b) : '—'}</b></span>
-                      <span>Charges: <b>{c > 0 ? money(c) : '—'}</b></span>
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 flex-col items-end gap-2">
                     <Badge tone={statusTone(s.status)}>{s.status || '—'}</Badge>
-                    <Icon name="chevron" className="text-slate-400" />
+                  </div>
+                  <div className="flex gap-2 border-t border-slate-100 pt-2" onClick={(e) => e.stopPropagation()}>
+                    <Button variant="secondary" className="!min-h-8 flex-1 text-xs" onClick={() => navigate(`/product-master/style/${s.id}`)}>
+                      Edit
+                    </Button>
+                    <Button
+                      variant="danger"
+                      className="!min-h-8 flex-1 text-xs"
+                      onClick={() => {
+                        if (!window.confirm(`Delete style "${currentCode(s)}"?`)) return
+                        run(() => deleteStyle(s.id), 'Style deleted')
+                      }}
+                    >
+                      Delete
+                    </Button>
                   </div>
                 </div>
               )

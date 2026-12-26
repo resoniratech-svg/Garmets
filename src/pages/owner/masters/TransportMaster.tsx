@@ -139,9 +139,30 @@ export default function TransportMaster() {
                   .filter(Boolean)
                   .join(' · ') || '—',
             },
+            {
+              label: 'Actions',
+              className: 'w-36 text-right',
+              cell: (r) => (
+                <div className="flex justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                  <Button variant="secondary" className="!min-h-8 !px-2.5 text-xs" onClick={() => openEdit(r)}>
+                    Edit
+                  </Button>
+                  <Button
+                    variant="danger"
+                    className="!min-h-8 !px-2.5 text-xs"
+                    onClick={() => {
+                      if (!window.confirm(`Delete transport "${r.name}"?`)) return
+                      run(() => deleteTransport(r.id), 'Transport deleted')
+                    }}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              ),
+            },
           ]}
           card={(r) => (
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <div className="flex items-start justify-between gap-2">
                 <p className="font-bold text-slate-900">{r.name}</p>
                 {r.transportType && <Badge tone="indigo">{r.transportType}</Badge>}
@@ -152,6 +173,19 @@ export default function TransportMaster() {
               <p className="text-xs text-slate-500">
                 {[r.contactPerson, r.mobile, r.chargePerKg ? `₹${r.chargePerKg}/kg` : ''].filter(Boolean).join(' · ')}
               </p>
+              <div className="flex gap-2 border-t border-slate-100 pt-2" onClick={(e) => e.stopPropagation()}>
+                <Button variant="secondary" className="!min-h-8 flex-1 text-xs" onClick={() => openEdit(r)}>Edit</Button>
+                <Button
+                  variant="danger"
+                  className="!min-h-8 flex-1 text-xs"
+                  onClick={() => {
+                    if (!window.confirm(`Delete transport "${r.name}"?`)) return
+                    run(() => deleteTransport(r.id), 'Transport deleted')
+                  }}
+                >
+                  Delete
+                </Button>
+              </div>
             </div>
           )}
         />

@@ -17,6 +17,7 @@ export default function Stock() {
   const [mUnit, setMUnit] = useState('pcs')
   const [mRate, setMRate] = useState('')
   const [mStock, setMStock] = useState('')
+  const [editingMatId, setEditingMatId] = useState<string | null>(null)
 
   const groups = fabricSummaries(db)
   const materials = db.materials ?? []
@@ -39,19 +40,31 @@ export default function Stock() {
     if (
       run(
         () =>
-          saveMaterial({
-            name: mName,
-            unit: mUnit,
-            rate: toNum(mRate),
-            stockQty: mStock.trim() ? toNum(mStock) : undefined,
-          }),
-        `${mName.trim()} saved ✓`,
+          saveMaterial(
+            {
+              name: mName,
+              unit: mUnit,
+              rate: toNum(mRate),
+              stockQty: mStock.trim() ? toNum(mStock) : undefined,
+            },
+            editingMatId ?? undefined,
+          ),
+        editingMatId ? `${mName.trim()} updated ✓` : `${mName.trim()} saved ✓`,
       )
     ) {
+      setEditingMatId(null)
       setMName('')
       setMRate('')
       setMStock('')
     }
+  }
+
+  const editMat = (m: (typeof materials)[number]) => {
+    setEditingMatId(m.id)
+    setMName(m.name)
+    setMUnit(m.unit)
+    setMRate(String(m.rate))
+    setMStock(m.stockQty != null ? String(m.stockQty) : '')
   }
 
   return (
@@ -225,7 +238,25 @@ export default function Stock() {
         </div>
       ) : (
         <div className="space-y-4">
-          <Card title="Add / update raw material">
+          <Card
+            title={editingMatId ? 'Edit raw material' : 'Add / update raw material'}
+            action={
+              editingMatId ? (
+                <Button
+                  variant="secondary"
+                  className="!min-h-8 !px-2.5 text-xs"
+                  onClick={() => {
+                    setEditingMatId(null)
+                    setMName('')
+                    setMRate('')
+                    setMStock('')
+                  }}
+                >
+                  Cancel
+                </Button>
+              ) : undefined
+            }
+          >
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[1.5fr_8rem_9rem_9rem_auto] lg:items-end">
               <Field label="Material Name" required>
                 <Input value={mName} onChange={(e) => setMName(e.target.value)} placeholder="e.g. Shirt Buttons" />
@@ -239,7 +270,7 @@ export default function Stock() {
               <Field label="Stock Qty (opt.)">
                 <NumInput value={mStock} onValue={setMStock} placeholder="e.g. 50" />
               </Field>
-              <Button onClick={addMat}>Save Material</Button>
+              <Button onClick={addMat}>{editingMatId ? 'Update Material' : 'Save Material'}</Button>
             </div>
             <p className="mt-2 text-xs text-slate-500">Standard conversions supported in BOM: 1 Gross = 144 Pieces · 1 Dozen = 12 Pieces · 1 KG = 1,000 Grams.</p>
           </Card>
@@ -256,21 +287,29 @@ export default function Stock() {
                 { label: 'Purchase Rate', cell: (m) => `${money(m.rate)}/${m.unit}` },
                 { label: 'Stock Qty', cell: (m) => (m.stockQty != null ? `${num(m.stockQty)} ${m.unit}` : '—') },
                 {
-                  label: '',
-                  className: 'w-20 text-right',
+                  label: 'Actions',
+                  className: 'w-36 text-right',
                   cell: (m) => (
-                    <button
-                      type="button"
-                      onClick={() => run(() => deleteMaterial(m.id), 'Removed')}
-                      className="text-xs font-semibold text-red-600 hover:underline"
-                    >
-                      Delete
-                    </button>
+                    <div className="flex justify-end gap-1.5">
+                      <Button variant="secondary" className="!min-h-8 !px-2.5 text-xs" onClick={() => editMat(m)}>
+                        Edit
+                      </Button>
+                      <Button
+                        variant="danger"
+                        className="!min-h-8 !px-2.5 text-xs"
+                        onClick={() => {
+                          if (!window.confirm(`Delete material "${m.name}"?`)) return
+                          run(() => deleteMaterial(m.id), 'Removed')
+                        }}
+                      >
+                        Delete
+                      </Button>
+                    </div>
                   ),
                 },
               ]}
               card={(m) => (
-                <div className="flex items-center justify-between gap-3">
+                <div className="space-y-2">
                   <div>
                     <div className="font-semibold text-slate-900">{m.name}</div>
                     <div className="text-sm text-slate-600">
@@ -278,9 +317,19 @@ export default function Stock() {
                       {m.stockQty != null && ` · ${num(m.stockQty)} ${m.unit} in stock`}
                     </div>
                   </div>
-                  <button type="button" onClick={() => run(() => deleteMaterial(m.id), 'Removed')} className="text-xs font-semibold text-red-600">
-                    Delete
-                  </button>
+                  <div className="flex gap-2 border-t border-slate-100 pt-2">
+                    <Button variant="secondary" className="!min-h-8 flex-1 text-xs" onClick={() => editMat(m)}>Edit</Button>
+                    <Button
+                      variant="danger"
+                      className="!min-h-8 flex-1 text-xs"
+                      onClick={() => {
+                        if (!window.confirm(`Delete material "${m.name}"?`)) return
+                        run(() => deleteMaterial(m.id), 'Removed')
+                      }}
+                    >
+                      Delete
+                    </Button>
+                  </div>
                 </div>
               )}
             />

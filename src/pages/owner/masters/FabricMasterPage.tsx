@@ -341,22 +341,58 @@ export default function FabricMasterPage() {
               },
             },
             { label: 'Mode', cell: (r) => r.fabricMode || '—' },
+            {
+              label: 'Actions',
+              className: 'w-36 text-right',
+              cell: (r) => (
+                <div className="flex justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                  <Button variant="secondary" className="!min-h-8 !px-2.5 text-xs" onClick={() => openEdit(r)}>
+                    Edit
+                  </Button>
+                  <Button
+                    variant="danger"
+                    className="!min-h-8 !px-2.5 text-xs"
+                    onClick={() => {
+                      if (!window.confirm(`Delete fabric "${r.name}"?`)) return
+                      run(() => deleteFabricMaster(r.id), 'Fabric deleted')
+                    }}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              ),
+            },
           ]}
           card={(r) => (
-            <div className="flex items-start gap-3">
-              {r.image && <img src={r.image} alt={r.name} className="size-12 shrink-0 rounded-lg border border-slate-200 object-cover" />}
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="flex items-start justify-between gap-2">
-                  <p className="font-bold text-slate-900">{r.name}</p>
-                  {r.description && <Badge tone="indigo">{r.description}</Badge>}
+            <div className="space-y-2">
+              <div className="flex items-start gap-3">
+                {r.image && <img src={r.image} alt={r.name} className="size-12 shrink-0 rounded-lg border border-slate-200 object-cover" />}
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="font-bold text-slate-900">{r.name}</p>
+                    {r.description && <Badge tone="indigo">{r.description}</Badge>}
+                  </div>
+                  <p className="text-sm text-slate-600">
+                    {[r.fabricType, r.category, r.gsm ? `${r.gsm} GSM` : ''].filter(Boolean).join(' · ') || '—'}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {money(r.purchaseRate)} / {r.purchaseUnit || 'kgs'}
+                    {r.fabricMode ? ` · ${r.fabricMode}` : ''}
+                  </p>
                 </div>
-                <p className="text-sm text-slate-600">
-                  {[r.fabricType, r.category, r.gsm ? `${r.gsm} GSM` : ''].filter(Boolean).join(' · ') || '—'}
-                </p>
-                <p className="text-xs text-slate-500">
-                  {money(r.purchaseRate)} / {r.purchaseUnit || 'kgs'}
-                  {r.fabricMode ? ` · ${r.fabricMode}` : ''}
-                </p>
+              </div>
+              <div className="flex gap-2 border-t border-slate-100 pt-2" onClick={(e) => e.stopPropagation()}>
+                <Button variant="secondary" className="!min-h-8 flex-1 text-xs" onClick={() => openEdit(r)}>Edit</Button>
+                <Button
+                  variant="danger"
+                  className="!min-h-8 flex-1 text-xs"
+                  onClick={() => {
+                    if (!window.confirm(`Delete fabric "${r.name}"?`)) return
+                    run(() => deleteFabricMaster(r.id), 'Fabric deleted')
+                  }}
+                >
+                  Delete
+                </Button>
               </div>
             </div>
           )}

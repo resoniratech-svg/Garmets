@@ -16,7 +16,7 @@ import { TotalsStrip } from '../../components/ProductionParts'
 import { BackLink, FabricSwatch } from '../../components/shared'
 import { ActionBar, Badge, Button, Card, Combo, cx, EmptyState, Field, Input, NumInput, PageTitle, Segmented, Select, UnitTag, useRun } from '../../components/ui'
 import { nextProductionNo, uid } from '../../data/api'
-import { COLOURS, emptyCharges, emptyProcessCharges, EXTRA_STYLE_FIELD_SUGGESTIONS, GENDERS, MODELS, PRODUCTION_TYPES, productionTypeInfo, PRODUCTS, SLEEVES, STYLE_STATUSES, unitChargeKey, UNITS } from '../../data/constants'
+import { allUnits, COLOURS, emptyCharges, emptyProcessCharges, EXTRA_STYLE_FIELD_SUGGESTIONS, GENDERS, MODELS, PRODUCTION_TYPES, productionTypeInfo, PRODUCTS, SLEEVES, STYLE_STATUSES, unitChargeKey } from '../../data/constants'
 import {
   autoTake,
   bomPerPiece,
@@ -1890,7 +1890,7 @@ export default function ProductionNew() {
               )}
             </div>
             <div className="space-y-2">
-              {UNITS.map((x) => {
+              {allUnits(db).map((x) => {
                 const fixed = x.id === 'dispatch'
                 const on = fixed || units.includes(x.id)
                 const isDefault = typeInfo.defaultUnits.includes(x.id)

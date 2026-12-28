@@ -98,7 +98,7 @@ export default function InwardList() {
           columns={[
             { label: 'Inward No', cell: (i) => <span className="font-semibold text-slate-900">{i.no}</span> },
             { label: 'Supplier', cell: (i) => i.supplier },
-            { label: 'GRD', cell: (i) => fmtDate(inwardDate(i)) },
+            { label: 'GR Date', cell: (i) => fmtDate(inwardDate(i)) },
             {
               label: 'Fabrics',
               cell: (i) => {
@@ -132,7 +132,11 @@ export default function InwardList() {
             },
             {
               label: 'Pieces',
-              cell: (i) => `${pieceCount(i)} · ${formatInwardQuantities(i)}`,
+              cell: (i) => <span className="whitespace-nowrap">{pieceCount(i)}</span>,
+            },
+            {
+              label: 'Quantity',
+              cell: (i) => <span className="whitespace-nowrap font-semibold tabular-nums text-slate-900">{formatInwardQuantities(i)}</span>,
             },
             { label: 'Check', cell: (i) => <CheckLine total={billMatchedTotal(i)} bill={i.billQty} measure={inwardUnit(i)} compact /> },
             {

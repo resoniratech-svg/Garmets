@@ -1,5 +1,6 @@
 import { useMemo, useState, type ChangeEvent } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useNavigate, useSearchParams } from 'react-router'
+import { CameraCaptureModal, CameraIcon } from '../../../components/CameraCaptureModal'
 import { BackLink } from '../../../components/shared'
 import {
   Badge,
@@ -27,6 +28,7 @@ import {
   FABRIC_PURCHASE_UNITS,
   FABRIC_TYPES,
 } from '../../../data/mastersSeed'
+import { fabricPurchaseStats } from '../../../data/purchaseStats'
 import { useData } from '../../../data/store'
 import type { FabricMaster as FabricRecord } from '../../../data/types'
 
@@ -50,9 +52,11 @@ export default function FabricMasterPage() {
   const navigate = useNavigate()
   const run = useRun()
   const m = ensureMasters(db.masters)
-  const [q, setQ] = useState('')
+  const [params] = useSearchParams()
+  const [q, setQ] = useState(params.get('q') ?? '')
   const [editing, setEditing] = useState<FabricRecord | 'new' | null>(null)
   const [form, setForm] = useState(EMPTY_FABRIC)
+  const [cameraOpen, setCameraOpen] = useState(false)
 
   const stockGroups = useMemo(() => fabricSummaries(db), [db])
   const stockByName = useMemo(() => {
@@ -325,17 +329,33 @@ export default function FabricMasterPage() {
             { label: 'GSM / Width', cell: (r) => [r.gsm ? `${r.gsm} GSM` : '', r.width].filter(Boolean).join(' · ') || '—' },
             { label: 'Rate', cell: (r) => `${money(r.purchaseRate)} / ${r.purchaseUnit || 'kgs'}` },
             {
-              label: 'In Stock',
+              label: 'In Stock & Purchases',
               cell: (r) => {
                 const matches = stockByName.get(r.name.trim().toLowerCase()) ?? []
-                if (!matches.length) return <span className="text-slate-400">—</span>
+                const ps = fabricPurchaseStats(db.inwards, r.name)
+                if (!matches.length && !ps.inwards) return <span className="text-slate-400">—</span>
                 return (
-                  <div className="flex flex-wrap gap-1">
-                    {matches.map((g) => (
-                      <Badge key={g.key} tone={g.left > 0 ? 'green' : 'grey'}>
-                        {qty(g.left, g.measure)}
-                      </Badge>
-                    ))}
+                  <div className="space-y-1">
+                    {matches.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {matches.map((g) => (
+                          <Badge key={g.key} tone={g.left > 0 ? 'green' : 'grey'}>
+                            {qty(g.left, g.measure)} left
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                    {ps.inwards > 0 && (
+                      <div onClick={(e) => e.stopPropagation()} className="text-[11px] text-slate-600">
+                        <Link
+                          to={`/masters/purchase?tab=history&q=${encodeURIComponent(r.name)}`}
+                          className="font-semibold text-purple-700 hover:underline"
+                        >
+                          {ps.inwards} inward{ps.inwards === 1 ? '' : 's'}
+                        </Link>
+                        {ps.lastRate > 0 && <span> · last {money(ps.lastRate)}</span>}
+                      </div>
+                    )}
                   </div>
                 )
               },
@@ -514,10 +534,20 @@ export default function FabricMasterPage() {
                 onChange={onImagePick}
                 className="text-sm text-slate-600 file:mr-3 file:rounded-lg file:border file:border-slate-300 file:bg-white file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-slate-700 hover:file:bg-slate-50"
               />
+              <Button type="button" variant="secondary" onClick={() => setCameraOpen(true)}>
+                <CameraIcon className="size-4 text-emerald-600" />
+                Camera
+              </Button>
             </div>
           </Field>
         </div>
       </Modal>
+      <CameraCaptureModal
+        open={cameraOpen}
+        title="Capture Fabric Photo"
+        onClose={() => setCameraOpen(false)}
+        onCapture={(dataUrl) => setForm((p) => ({ ...p, image: dataUrl }))}
+      />
     </>
   )
 }

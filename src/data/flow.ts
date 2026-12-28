@@ -6,6 +6,7 @@ import { round2 } from './format'
 import type {
   Cutting,
   CuttingForm,
+  DB,
   Issue,
   IssueStatus,
   Person,
@@ -29,6 +30,27 @@ export const personName = (people: Person[] | undefined, id: string | undefined)
   (id && people?.find((x) => x.id === id)?.name) || '—'
 
 export const sectionName = (s: SectionId) => unitInfo(s).short
+
+/** Unique colours derived from a production's allocated fabric rolls (p.takes). */
+export function allocatedColoursOf(db: Pick<DB, 'inwards'>, p: Pick<Production, 'takes'>): string[] {
+  const seen = new Map<string, string>()
+  for (const t of p.takes ?? []) {
+    const inw = db.inwards.find((i) => i.id === t.inwardId)
+    const pc = inw?.pieces.find((x) => x.id === t.pieceId)
+    if (!inw || !pc) continue
+    const fab = inw.fabrics?.find((f) => f.id === pc.fabricId)
+    const col = (pc.colour || fab?.colour || '').trim()
+    if (!col) continue
+    const k = col.toLowerCase()
+    if (!seen.has(k)) seen.set(k, col)
+  }
+  return [...seen.values()]
+}
+
+export function cuttingDisplayColour(db: Pick<DB, 'inwards'>, p: Pick<Production, 'takes'>, c: Pick<Cutting, 'colour'>): string {
+  if (c.colour?.trim()) return c.colour.trim()
+  return allocatedColoursOf(db, p).join(', ')
+}
 
 /* ---------- Size grid & cutting form ---------- */
 

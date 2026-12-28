@@ -32,7 +32,7 @@ export default function InwardPrint() {
             <thead>
               <tr className="bg-slate-100 print:bg-slate-100">
                 <th className={`${PRINT_CELL} text-left font-bold`}>Inward No</th>
-                <th className={`${PRINT_CELL} text-left font-bold`}>GRD</th>
+                <th className={`${PRINT_CELL} text-left font-bold`}>GR Date</th>
                 <th className={`${PRINT_CELL} text-left font-bold`}>Supplier</th>
                 <th className={`${PRINT_CELL} text-left font-bold`}>Bill No</th>
                 <th className={`${PRINT_CELL} text-left font-bold`}>Fabrics</th>

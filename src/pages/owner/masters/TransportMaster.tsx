@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Link, useSearchParams } from 'react-router'
 import { BackLink } from '../../../components/shared'
 import {
   Badge,
@@ -14,6 +15,7 @@ import {
 } from '../../../components/ui'
 import { withUsed } from '../../../data/derived'
 import { ensureMasters, TRANSPORT_TYPES } from '../../../data/mastersSeed'
+import { transportPurchaseStats } from '../../../data/purchaseStats'
 import { useData } from '../../../data/store'
 import type { TransportMaster as TransportRecord } from '../../../data/types'
 
@@ -23,6 +25,7 @@ const EMPTY_TRANSPORT: Omit<TransportRecord, 'id'> = {
   address: '',
   city: '',
   gstNo: '',
+  gstStateCode: '',
   transportType: '',
   contactPerson: '',
   mobile: '',
@@ -37,7 +40,8 @@ export default function TransportMaster() {
   const { db, saveTransport, deleteTransport } = useData()
   const run = useRun()
   const m = ensureMasters(db.masters)
-  const [q, setQ] = useState('')
+  const [params] = useSearchParams()
+  const [q, setQ] = useState(params.get('q') ?? '')
   const [editing, setEditing] = useState<TransportRecord | 'new' | null>(null)
   const [form, setForm] = useState(EMPTY_TRANSPORT)
 
@@ -73,6 +77,7 @@ export default function TransportMaster() {
       address: t.address,
       city: t.city,
       gstNo: t.gstNo,
+      gstStateCode: t.gstStateCode ?? '',
       transportType: t.transportType,
       contactPerson: t.contactPerson,
       mobile: t.mobile,
@@ -138,6 +143,26 @@ export default function TransportMaster() {
                 ]
                   .filter(Boolean)
                   .join(' · ') || '—',
+            },
+            {
+              label: 'Inwards',
+              cell: (r) => {
+                const st = transportPurchaseStats(db.inwards, r.name)
+                if (!st.bills) return <span className="text-slate-400">0 bills</span>
+                return (
+                  <div onClick={(e) => e.stopPropagation()} className="text-xs">
+                    <Link
+                      to={`/masters/purchase?tab=history&q=${encodeURIComponent(r.name)}`}
+                      className="font-semibold text-sky-700 hover:underline"
+                    >
+                      {st.bills} {st.bills === 1 ? 'bill' : 'bills'}
+                    </Link>
+                    <div className="text-slate-500">
+                      {st.rolls} rolls{st.lastLr ? ` · LR ${st.lastLr}` : ''}
+                    </div>
+                  </div>
+                )
+              },
             },
             {
               label: 'Actions',
@@ -229,7 +254,27 @@ export default function TransportMaster() {
             <Input value={form.city} onChange={(e) => setForm((p) => ({ ...p, city: e.target.value }))} />
           </Field>
           <Field label="GST No">
-            <Input value={form.gstNo} onChange={(e) => setForm((p) => ({ ...p, gstNo: e.target.value }))} />
+            <Input
+              value={form.gstNo}
+              onChange={(e) => {
+                const v = e.target.value
+                const codeMatch = v.trim().match(/^(\d{2})/)
+                setForm((p) => ({
+                  ...p,
+                  gstNo: v,
+                  gstStateCode: !p.gstStateCode?.trim() && codeMatch ? codeMatch[1] : p.gstStateCode,
+                }))
+              }}
+            />
+          </Field>
+          <Field label="GST State Code">
+            <Input
+              value={form.gstStateCode ?? ''}
+              onChange={(e) => setForm((p) => ({ ...p, gstStateCode: e.target.value }))}
+              placeholder="e.g. 33 / 24 / 36"
+              inputMode="numeric"
+              maxLength={2}
+            />
           </Field>
           <Field label="Transport Type">
             <Combo

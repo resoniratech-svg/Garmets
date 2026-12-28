@@ -1,12 +1,28 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router'
+import { useNavigate, useParams, useSearchParams } from 'react-router'
+import { CameraCaptureModal, CameraIcon } from '../../components/CameraCaptureModal'
+import { QuickAddFabricModal, QuickAddSupplierModal, QuickAddTransportModal } from '../../components/MasterQuickAddModals'
 import { BackLink, CheckLine } from '../../components/shared'
 import { ActionBar, Button, Card, Combo, cx, EmptyState, Field, Input, NumInput, PageTitle, Segmented, useRun } from '../../components/ui'
 import { nextInwardNo, uid } from '../../data/api'
 import { inwardDate, inwardFabricOfPiece, inwardUnit, pieceColour, pieceUnit, pieceUsed, withUsed } from '../../data/derived'
 import { fmtDate, money, round2, round3, toNum, todayISO } from '../../data/format'
+import { ensureMasters } from '../../data/mastersSeed'
+import { supplierTransportsList } from '../../data/purchaseStats'
 import { useData } from '../../data/store'
-import type { Inward, Measure, PieceType } from '../../data/types'
+import type { FabricMaster, Inward, Measure, PieceType, SupplierMaster, TransportMaster } from '../../data/types'
+
+type MasterPrompt =
+  | { kind: 'supplier'; name: string }
+  | { kind: 'transport'; name: string }
+  | { kind: 'fabric'; name: string; groupId: string }
+
+interface SaveOverrides {
+  supplier?: string
+  supplierLocation?: string
+  transport?: string
+  fabrics?: Record<string, { name?: string; price?: string; gsm?: string; width?: string; image?: string }>
+}
 
 interface RollRow {
   id: string
@@ -105,12 +121,17 @@ function buildInitialGroups(existing: Inward | undefined, defaultUnit: Measure):
 
 export default function InwardNew() {
   const { id } = useParams()
-  const { db, addInward, updateInward, saveColourImage } = useData()
+  const { db, addInward, updateInward, saveColourImage, markPurchaseOrderReceived, linkTransportToSupplier } = useData()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const run = useRun()
 
   const existing = id ? db.inwards.find((i) => i.id === id) : undefined
-  const existingUnit = existing ? inwardUnit(existing) : ('kg' as Measure)
+  const poId = !existing ? searchParams.get('poId') : null
+  const sourcePo = poId ? ensureMasters(db.masters).purchaseOrders?.find((p) => p.id === poId) : undefined
+  const poUnit: Measure = sourcePo?.items[0]?.unit ?? 'kg'
+  const poTotalQty = sourcePo ? round3(sourcePo.items.filter((x) => x.unit === poUnit).reduce((s, x) => s + x.qty, 0)) : 0
+  const existingUnit = existing ? inwardUnit(existing) : poUnit
   const anyPieceUsed = existing ? existing.pieces.some((p) => pieceUsed(p) > 0.004 || Boolean(p.usedIn)) : false
 
   const [f, setF] = useState(() =>
@@ -121,6 +142,8 @@ export default function InwardNew() {
           supplier: existing.supplier,
           supplierLocation: existing.supplierLocation ?? existing.location ?? '',
           transport: existing.transport ?? '',
+          transportFreight: existing.transportFreight != null && existing.transportFreight > 0 ? String(existing.transportFreight) : '',
+          transportFreightPaid: existing.transportFreightPaid ? 'yes' : 'no',
           lrNo: existing.lrNo ?? '',
           lot: existing.lot != null ? String(existing.lot) : existing.bags != null ? String(existing.bags) : '',
           billNo: existing.billNo ?? '',
@@ -132,29 +155,59 @@ export default function InwardNew() {
       : {
           grd: todayISO(),
           no: nextInwardNo(db),
-          supplier: '',
-          supplierLocation: '',
-          transport: '',
+          supplier: sourcePo?.supplierName ?? '',
+          supplierLocation: sourcePo?.supplierLocation ?? '',
+          transport: sourcePo?.transportName ?? '',
+          transportFreight: '',
+          transportFreightPaid: 'no',
           lrNo: '',
           lot: '',
           billNo: '',
           billDate: todayISO(),
           billAmount: '',
-          billQty: '',
-          billUnit: 'kg' as Measure,
+          billQty: poTotalQty > 0 ? String(poTotalQty) : '',
+          billUnit: poUnit,
         },
   )
 
-  const [colourGroups, setColourGroups] = useState<ColourGroup[]>(() =>
-    buildInitialGroups(existing, existingUnit),
-  )
+  const [colourGroups, setColourGroups] = useState<ColourGroup[]>(() => {
+    if (!existing && sourcePo?.items.length) {
+      return sourcePo.items.map((item) => ({
+        id: uid(),
+        fabricId: uid(),
+        fabricName: item.fabricName,
+        price: item.rate ? String(item.rate) : '',
+        gsm: item.gsm ?? '',
+        width: item.width ?? '',
+        colour: item.colour ?? '',
+        rolls: [{ id: uid(), type: 'Roll', qty: String(item.qty), unit: item.unit, parcelNo: '', remarks: `PO ${sourcePo.poNo}` }],
+      }))
+    }
+    return buildInitialGroups(existing, existingUnit)
+  })
 
   const [pasteGroupId, setPasteGroupId] = useState<string | null>(null)
+  const [cameraGroupId, setCameraGroupId] = useState<string | null>(null)
   const [pasteText, setPasteText] = useState('')
   const [pasteUnit, setPasteUnit] = useState<Measure>(existingUnit)
   const [errors, setErrors] = useState<Record<string, string>>({})
+  const [standalonePrompt, setStandalonePrompt] = useState<MasterPrompt | null>(null)
+  const [saveQueue, setSaveQueue] = useState<{ items: MasterPrompt[]; index: number; openPrint: boolean; overrides: SaveOverrides } | null>(null)
   const qtyRefs = useRef<Record<string, HTMLInputElement | null>>({})
   const focusNext = useRef<string | null>(null)
+  const masters = ensureMasters(db.masters)
+  const findSupplier = (name: string) => {
+    const k = name.trim().toLowerCase()
+    return k ? masters.suppliers.find((s) => s.name.trim().toLowerCase() === k) : undefined
+  }
+  const findTransport = (name: string) => {
+    const k = name.trim().toLowerCase()
+    return k ? masters.transports.find((t) => t.name.trim().toLowerCase() === k) : undefined
+  }
+  const findFabric = (name: string) => {
+    const k = name.trim().toLowerCase()
+    return k ? masters.fabrics.find((x) => x.name.trim().toLowerCase() === k) : undefined
+  }
 
   useEffect(() => {
     if (focusNext.current) {
@@ -173,7 +226,48 @@ export default function InwardNew() {
   }
 
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => {
-    setF((prev) => ({ ...prev, [k]: v }))
+    setF((prev) => {
+      const next = { ...prev, [k]: v }
+      if (k === 'supplier') {
+        const supName = String(v).trim()
+        const supKey = supName.toLowerCase()
+        const matched = findSupplier(supName)
+        const pastBills = supKey
+          ? [...db.inwards]
+              .filter((i) => i.kind !== 'balanceReturn' && i.supplier.trim().toLowerCase() === supKey)
+              .sort((a, b) => inwardDate(b).localeCompare(inwardDate(a)) || b.createdAt.localeCompare(a.createdAt))
+          : []
+        const latestBill = pastBills[0]
+        const supTrs = supKey ? supplierTransportsList(matched, db.inwards, supName) : []
+
+        if (matched || latestBill) {
+          // Auto-fill Supplier Location from Party Master or latest inward
+          const autoLoc = (matched?.city || latestBill?.supplierLocation || latestBill?.location || '').trim()
+          if (autoLoc) next.supplierLocation = autoLoc
+
+          if (supTrs.length === 1) {
+            // Single transport: auto-fill Transport Name & default freight rate if available
+            next.transport = supTrs[0]
+            const trMaster = findTransport(supTrs[0])
+            if (trMaster?.fixedParcelRate?.trim() && !prev.transportFreight.trim()) {
+              next.transportFreight = trMaster.fixedParcelRate.trim()
+            } else if (latestBill?.transportFreight && latestBill.transportFreight > 0 && !prev.transportFreight.trim()) {
+              next.transportFreight = String(latestBill.transportFreight)
+            }
+          } else if (supTrs.length > 1) {
+            // Multiple transports: let the user choose from that supplier's dropdown
+            const curMatch = supTrs.some((t) => t.toLowerCase() === prev.transport.trim().toLowerCase())
+            if (!curMatch) next.transport = ''
+          }
+        }
+      } else if (k === 'transport') {
+        const trMaster = findTransport(String(v))
+        if (trMaster?.fixedParcelRate?.trim() && !prev.transportFreight.trim()) {
+          next.transportFreight = trMaster.fixedParcelRate.trim()
+        }
+      }
+      return next
+    })
     setErrors((e) => ({ ...e, [k]: '' }))
     if (k === 'billUnit' && !existing) {
       const nextUnit = v as Measure
@@ -187,7 +281,22 @@ export default function InwardNew() {
   }
 
   const setGroup = (groupId: string, patch: Partial<ColourGroup>) => {
-    setColourGroups((gs) => gs.map((g) => (g.id === groupId ? { ...g, ...patch } : g)))
+    setColourGroups((gs) =>
+      gs.map((g) => {
+        if (g.id !== groupId) return g
+        const next = { ...g, ...patch }
+        if (patch.fabricName !== undefined) {
+          const matched = findFabric(patch.fabricName)
+          if (matched) {
+            if (!g.price.trim() && matched.purchaseRate > 0) next.price = String(matched.purchaseRate)
+            if (!g.gsm.trim() && matched.gsm.trim()) next.gsm = matched.gsm.trim()
+            if (!g.width.trim() && matched.width.trim()) next.width = matched.width.trim()
+            if (!g.image && matched.image) next.image = matched.image
+          }
+        }
+        return next
+      }),
+    )
     setErrors((e) => ({ ...e, pieces: '' }))
   }
 
@@ -365,6 +474,93 @@ export default function InwardNew() {
   const billAmt = toNum(f.billAmount)
   const valueDiff = round2(totalValue - billAmt)
 
+  const commitInward = (openPrint: boolean, overrides?: SaveOverrides) => {
+    const resolvedSupplier = (overrides?.supplier ?? f.supplier).trim()
+    const resolvedLocation = (overrides?.supplierLocation ?? f.supplierLocation).trim()
+    const resolvedTransport = (overrides?.transport ?? f.transport).trim()
+    const resolvedGroups = colourGroups.map((g) => {
+      const fabOv = overrides?.fabrics?.[g.fabricName.trim().toLowerCase()]
+      if (!fabOv) return g
+      return {
+        ...g,
+        fabricName: fabOv.name ?? g.fabricName,
+        price: fabOv.price !== undefined && !g.price.trim() ? fabOv.price : g.price,
+        gsm: fabOv.gsm !== undefined && !g.gsm.trim() ? fabOv.gsm : g.gsm,
+        width: fabOv.width !== undefined && !g.width.trim() ? fabOv.width : g.width,
+        image: fabOv.image !== undefined && !g.image ? fabOv.image : g.image,
+      }
+    })
+
+    // Deduplicate fabric specs across cloth boxes while preserving distinct rates/fabrics/GSM/widths/images
+    const fabricBySpec = new Map<string, { id: string; name: string; price: number; gsm?: string; width?: string; image?: string }>()
+    const fabricIdByGroup = new Map<string, string>()
+    for (const g of resolvedGroups) {
+      const name = g.fabricName.trim()
+      const price = toNum(g.price)
+      const gsm = g.gsm.trim()
+      const width = g.width.trim()
+      const img = g.image || undefined
+      const specKey = `${name.toLowerCase()}|${round2(price)}|${gsm.toLowerCase()}|${width.toLowerCase()}|${img ? img.slice(-24) : ''}`
+      let entry = fabricBySpec.get(specKey)
+      if (!entry) {
+        entry = {
+          id: g.fabricId || uid(),
+          name,
+          price,
+          ...(gsm ? { gsm } : {}),
+          ...(width ? { width } : {}),
+          ...(img ? { image: img } : {}),
+        }
+        fabricBySpec.set(specKey, entry)
+      }
+      fabricIdByGroup.set(g.id, entry.id)
+    }
+
+    let saved: Inward | null = null
+    const payload = {
+      grd: f.grd,
+      no: f.no.trim(),
+      supplier: resolvedSupplier,
+      supplierLocation: resolvedLocation,
+      transport: resolvedTransport,
+      transportFreight: f.transportFreight.trim() ? round2(toNum(f.transportFreight)) : undefined,
+      transportFreightPaid: f.transportFreightPaid === 'yes',
+      lrNo: f.lrNo.trim(),
+      lot: f.lot.trim() ? parseInt(f.lot, 10) : undefined,
+      billNo: f.billNo.trim(),
+      billDate: f.billDate,
+      billAmount: billAmt,
+      billUnit: f.billUnit,
+      billQty: toNum(f.billQty),
+      fabrics: [...fabricBySpec.values()],
+      pieces: validRolls.map(({ group, roll }) => ({
+        ...(roll.existingId ? { id: roll.existingId } : {}),
+        fabricId: fabricIdByGroup.get(group.id) ?? group.fabricId,
+        type: roll.type,
+        qty: round3(toNum(roll.qty)),
+        unit: roll.unit,
+        colour: group.colour.trim(),
+        ...(roll.parcelNo.trim() ? { parcelNo: roll.parcelNo.trim() } : {}),
+        ...(roll.altQty && roll.altQty > 0 ? { altQty: roll.altQty, altMeasure: roll.altMeasure } : {}),
+        remarks: roll.remarks.trim(),
+      })),
+    }
+    const ok = run(
+      () => {
+        saved = existing ? updateInward(existing.id, payload) : addInward(payload)
+        if (!existing && sourcePo && saved) {
+          markPurchaseOrderReceived(sourcePo.id, (saved as Inward).id, (saved as Inward).no)
+        }
+      },
+      existing
+        ? `Inward ${f.no.trim()} updated ✓`
+        : `Inward ${f.no.trim()} saved ✓ · ${validRolls.length} rolls across ${colourGroups.length} colours added`,
+    )
+    if (ok && saved) {
+      navigate(openPrint ? `/inward/${(saved as Inward).id}/packing-slip` : existing ? `/inward/${(saved as Inward).id}` : '/inward')
+    }
+  }
+
   const submit = (openPrint: boolean) => {
     const e: Record<string, string> = {}
     if (!f.grd.trim()) e.grd = 'Required'
@@ -395,77 +591,151 @@ export default function InwardNew() {
     setErrors(e)
     if (Object.values(e).some(Boolean)) return
 
-    // Deduplicate fabric specs across cloth boxes while preserving distinct rates/fabrics/GSM/widths/images
-    const fabricBySpec = new Map<string, { id: string; name: string; price: number; gsm?: string; width?: string; image?: string }>()
-    const fabricIdByGroup = new Map<string, string>()
-    for (const g of colourGroups) {
-      const name = g.fabricName.trim()
-      const price = toNum(g.price)
-      const gsm = g.gsm.trim()
-      const width = g.width.trim()
-      const img = g.image || undefined
-      const specKey = `${name.toLowerCase()}|${round2(price)}|${gsm.toLowerCase()}|${width.toLowerCase()}|${img ? img.slice(-24) : ''}`
-      let entry = fabricBySpec.get(specKey)
-      if (!entry) {
-        entry = {
-          id: g.fabricId || uid(),
-          name,
-          price,
-          ...(gsm ? { gsm } : {}),
-          ...(width ? { width } : {}),
-          ...(img ? { image: img } : {}),
-        }
-        fabricBySpec.set(specKey, entry)
+    // Check if Supplier / Transport / any Fabric Name is missing from Masters → prompt to save full details
+    const queue: MasterPrompt[] = []
+    const matchedSupForCheck = findSupplier(f.supplier)
+    const supTrsForCheck = supplierTransportsList(matchedSupForCheck, db.inwards, f.supplier)
+    if (f.supplier.trim() && !matchedSupForCheck) {
+      queue.push({ kind: 'supplier', name: f.supplier.trim() })
+    }
+    if (f.transport.trim()) {
+      const inTransportMaster = !!findTransport(f.transport)
+      const inSupplierList = supTrsForCheck.some((t) => t.toLowerCase() === f.transport.trim().toLowerCase())
+      if (!inTransportMaster || (matchedSupForCheck && supTrsForCheck.length > 0 && !inSupplierList)) {
+        queue.push({ kind: 'transport', name: f.transport.trim() })
       }
-      fabricIdByGroup.set(g.id, entry.id)
     }
+    const seenFabs = new Set<string>()
+    for (const g of colourGroups) {
+      const fn = g.fabricName.trim()
+      const fk = fn.toLowerCase()
+      if (fn && !seenFabs.has(fk) && !findFabric(fn)) {
+        seenFabs.add(fk)
+        queue.push({ kind: 'fabric', name: fn, groupId: g.id })
+      }
+    }
+    if (queue.length > 0) {
+      setSaveQueue({ items: queue, index: 0, openPrint, overrides: {} })
+      return
+    }
+    commitInward(openPrint)
+  }
 
-    let saved: Inward | null = null
-    const payload = {
-      grd: f.grd,
-      no: f.no.trim(),
-      supplier: f.supplier.trim(),
-      supplierLocation: f.supplierLocation.trim(),
-      transport: f.transport.trim(),
-      lrNo: f.lrNo.trim(),
-      lot: f.lot.trim() ? parseInt(f.lot, 10) : undefined,
-      billNo: f.billNo.trim(),
-      billDate: f.billDate,
-      billAmount: billAmt,
-      billUnit: f.billUnit,
-      billQty: toNum(f.billQty),
-      fabrics: [...fabricBySpec.values()],
-      pieces: validRolls.map(({ group, roll }) => ({
-        ...(roll.existingId ? { id: roll.existingId } : {}),
-        fabricId: fabricIdByGroup.get(group.id) ?? group.fabricId,
-        type: roll.type,
-        qty: round3(toNum(roll.qty)),
-        unit: roll.unit,
-        colour: group.colour.trim(),
-        ...(roll.parcelNo.trim() ? { parcelNo: roll.parcelNo.trim() } : {}),
-        ...(roll.altQty && roll.altQty > 0 ? { altQty: roll.altQty, altMeasure: roll.altMeasure } : {}),
-        remarks: roll.remarks.trim(),
-      })),
+  const advanceSaveQueue = (nextOverrides?: SaveOverrides) => {
+    if (!saveQueue) return
+    const merged: SaveOverrides = {
+      ...saveQueue.overrides,
+      ...nextOverrides,
+      fabrics: { ...(saveQueue.overrides.fabrics ?? {}), ...(nextOverrides?.fabrics ?? {}) },
     }
-    const ok = run(
-      () => {
-        saved = existing ? updateInward(existing.id, payload) : addInward(payload)
-      },
-      existing
-        ? `Inward ${f.no.trim()} updated ✓`
-        : `Inward ${f.no.trim()} saved ✓ · ${validRolls.length} rolls across ${colourGroups.length} colours added`,
-    )
-    if (ok && saved) {
-      navigate(openPrint ? `/inward/${(saved as Inward).id}/packing-slip` : existing ? `/inward/${(saved as Inward).id}` : '/inward')
+    const nextIdx = saveQueue.index + 1
+    if (nextIdx >= saveQueue.items.length) {
+      const openPrint = saveQueue.openPrint
+      setSaveQueue(null)
+      commitInward(openPrint, merged)
+      return
+    }
+    setSaveQueue({ ...saveQueue, index: nextIdx, overrides: merged })
+  }
+
+  const applySupplierSaved = (saved: SupplierMaster, fromQueue: boolean) => {
+    const loc = f.supplierLocation.trim() || saved.city.trim()
+    const tr = f.transport.trim() || saved.transportName.trim()
+    setF((prev) => ({
+      ...prev,
+      supplier: saved.name,
+      supplierLocation: prev.supplierLocation.trim() || saved.city.trim(),
+      transport: prev.transport.trim() || saved.transportName.trim(),
+    }))
+    if (fromQueue) {
+      advanceSaveQueue({ supplier: saved.name, supplierLocation: loc, transport: tr })
+    } else {
+      setStandalonePrompt(null)
     }
   }
 
-  const suppliers = withUsed([], db.inwards.filter((i) => i.kind !== 'balanceReturn').map((i) => i.supplier))
-  const locations = withUsed([], db.inwards.map((i) => i.supplierLocation ?? i.location))
-  const transports = withUsed([], db.inwards.map((i) => i.transport))
+  const applyTransportSaved = (saved: TransportMaster, fromQueue: boolean) => {
+    setF((prev) => ({ ...prev, transport: saved.name }))
+    if (f.supplier.trim()) {
+      linkTransportToSupplier(f.supplier.trim(), saved.name)
+    }
+    if (fromQueue) {
+      advanceSaveQueue({ transport: saved.name })
+    } else {
+      setStandalonePrompt(null)
+    }
+  }
+
+  const applyFabricSaved = (saved: FabricMaster, oldName: string, fromQueue: boolean) => {
+    const oldKey = oldName.trim().toLowerCase()
+    setColourGroups((gs) =>
+      gs.map((g) => {
+        if (g.fabricName.trim().toLowerCase() !== oldKey) return g
+        return {
+          ...g,
+          fabricName: saved.name,
+          price: !g.price.trim() && saved.purchaseRate > 0 ? String(saved.purchaseRate) : g.price,
+          gsm: !g.gsm.trim() && saved.gsm.trim() ? saved.gsm.trim() : g.gsm,
+          width: !g.width.trim() && saved.width.trim() ? saved.width.trim() : g.width,
+          image: !g.image && saved.image ? saved.image : g.image,
+        }
+      }),
+    )
+    if (fromQueue) {
+      advanceSaveQueue({
+        fabrics: {
+          [oldKey]: {
+            name: saved.name,
+            ...(saved.purchaseRate > 0 ? { price: String(saved.purchaseRate) } : {}),
+            ...(saved.gsm.trim() ? { gsm: saved.gsm.trim() } : {}),
+            ...(saved.width.trim() ? { width: saved.width.trim() } : {}),
+            ...(saved.image ? { image: saved.image } : {}),
+          },
+        },
+      })
+    } else {
+      setStandalonePrompt(null)
+    }
+  }
+
+  const activePrompt = saveQueue ? saveQueue.items[saveQueue.index] : standalonePrompt
+  const activeFromQueue = !!saveQueue
+  const activeSubtitle = saveQueue
+    ? `Step ${saveQueue.index + 1} of ${saveQueue.items.length} — New ${activePrompt?.kind} entered in this inward. Save full details to ${activePrompt?.kind === 'supplier' ? 'Party Master' : activePrompt?.kind === 'transport' ? 'Transport Master' : 'Fabric Master'}.`
+    : undefined
+  const activeFabricGroup =
+    activePrompt?.kind === 'fabric'
+      ? colourGroups.find((g) => g.id === activePrompt.groupId) ?? colourGroups.find((g) => g.fabricName.trim().toLowerCase() === activePrompt.name.toLowerCase())
+      : undefined
+
+  const matchedSupplier = findSupplier(f.supplier)
+  const supplierTransports = supplierTransportsList(matchedSupplier, db.inwards, f.supplier)
+  const isNewSupplier = !!f.supplier.trim() && !matchedSupplier
+  const isTransportLinkedToSup =
+    !f.transport.trim() ||
+    !matchedSupplier ||
+    supplierTransports.length === 0 ||
+    supplierTransports.some((t) => t.toLowerCase() === f.transport.trim().toLowerCase())
+  const isNewTransport = !!f.transport.trim() && (!findTransport(f.transport) || !isTransportLinkedToSup)
+
+  const suppliers = withUsed(
+    [],
+    [...masters.suppliers.map((s) => s.name), ...db.inwards.filter((i) => i.kind !== 'balanceReturn').map((i) => i.supplier)],
+  )
+  const locations = withUsed(
+    [],
+    [...masters.suppliers.map((s) => s.city), ...db.inwards.map((i) => i.supplierLocation ?? i.location)],
+  )
+  const allTransports = withUsed(
+    [],
+    [...masters.transports.map((t) => t.name), ...db.inwards.map((i) => i.transport)],
+  )
+  // When an existing supplier has linked transports, show ONLY that supplier's transports in the dropdown
+  const transports = supplierTransports.length > 0 && (matchedSupplier || f.supplier.trim()) ? supplierTransports : allTransports
   const knownFabrics = withUsed(
     [],
     [
+      ...masters.fabrics.map((x) => x.name),
       ...db.inwards.flatMap((i) => (i.fabrics ?? []).map((x) => x.name)),
       ...db.inwards.map((i) => i.fabric),
       ...db.styles.map((s) => s.fabric),
@@ -491,13 +761,64 @@ export default function InwardNew() {
             <Input value={f.no} onChange={(e) => set('no', e.target.value)} />
           </Field>
           <Field label="Supplier Name" required error={errors.supplier}>
-            <Combo value={f.supplier} options={suppliers} onValue={(v) => set('supplier', v)} placeholder="e.g. Tirupathi" />
+            <Combo
+              value={f.supplier}
+              options={suppliers}
+              onValue={(v) => set('supplier', v)}
+              placeholder="e.g. Tirupathi"
+              addNewLabel="Party Master"
+              onAddNew={(v) => setStandalonePrompt({ kind: 'supplier', name: v })}
+            />
+            {isNewSupplier && (
+              <button
+                type="button"
+                onClick={() => setStandalonePrompt({ kind: 'supplier', name: f.supplier.trim() })}
+                className="mt-1 text-left text-[11px] font-semibold text-indigo-700 hover:underline"
+              >
+                New supplier · Save full details →
+              </button>
+            )}
           </Field>
           <Field label="Supplier Location">
             <Combo value={f.supplierLocation} options={locations} onValue={(v) => set('supplierLocation', v)} placeholder="e.g. Tiruppur" />
           </Field>
           <Field label="Transport Name">
-            <Combo value={f.transport} options={transports} onValue={(v) => set('transport', v)} placeholder="e.g. VRL Logistics" />
+            <Combo
+              value={f.transport}
+              options={transports}
+              onValue={(v) => set('transport', v)}
+              placeholder={
+                supplierTransports.length > 1
+                  ? `Select from ${supplierTransports.length} transports…`
+                  : 'e.g. VRL Logistics'
+              }
+              addNewLabel={matchedSupplier ? `Transport Master (${matchedSupplier.name})` : 'Transport Master'}
+              onAddNew={(v) => setStandalonePrompt({ kind: 'transport', name: v })}
+            />
+            {f.supplier.trim() && supplierTransports.length > 0 && !isNewTransport && (
+              <span className={cx('mt-1 block text-[11px]', supplierTransports.length === 1 ? 'text-emerald-700' : 'text-slate-500')}>
+                {supplierTransports.length === 1 ? (
+                  <>
+                    Auto-filled for <b>{matchedSupplier?.name ?? f.supplier.trim()}</b>
+                  </>
+                ) : (
+                  <>
+                    Choose from {supplierTransports.length} transports for <b>{matchedSupplier?.name ?? f.supplier.trim()}</b>
+                  </>
+                )}
+              </span>
+            )}
+            {isNewTransport && (
+              <button
+                type="button"
+                onClick={() => setStandalonePrompt({ kind: 'transport', name: f.transport.trim() })}
+                className="mt-1 text-left text-[11px] font-semibold text-indigo-700 hover:underline"
+              >
+                {matchedSupplier
+                  ? `New transport for ${matchedSupplier.name} · Save full details →`
+                  : 'New transport · Save full details →'}
+              </button>
+            )}
           </Field>
           <Field label="LR No">
             <Input value={f.lrNo} onChange={(e) => set('lrNo', e.target.value)} placeholder="e.g. LR 44812" />
@@ -529,6 +850,29 @@ export default function InwardNew() {
                 ]}
               />
             </div>
+          </Field>
+          <Field label="Transport Freight (₹)" className="sm:col-span-2">
+            <div className="flex items-center gap-2">
+              <NumInput
+                value={f.transportFreight}
+                onValue={(v) => set('transportFreight', v)}
+                placeholder="e.g. 1200"
+                className="min-w-0 flex-1"
+              />
+              <div className="shrink-0">
+                <Segmented
+                  value={f.transportFreightPaid}
+                  onChange={(v) => set('transportFreightPaid', v)}
+                  options={[
+                    { value: 'yes', label: 'Yes' },
+                    { value: 'no', label: 'No' },
+                  ]}
+                />
+              </div>
+            </div>
+            <span className="mt-1 block text-[11px] text-slate-500">
+              Payment done? <b>{f.transportFreightPaid === 'yes' ? 'Yes · Paid' : 'No · Pending'}</b>
+            </span>
           </Field>
         </div>
       </Card>
@@ -575,7 +919,7 @@ export default function InwardNew() {
               <div key={group.id} className="flex flex-col rounded-xl border border-slate-200 bg-white">
                 {/* Cloth Image uploader on the left | 4 Fabric Fields on the right */}
                 <div className="flex items-start gap-3 rounded-t-xl border-b border-slate-200 bg-slate-50/70 p-3">
-                  <div className="flex w-28 shrink-0 flex-col items-center gap-1.5">
+                  <div className="flex w-36 shrink-0 flex-col items-center gap-1.5">
                     <div className="relative">
                       <span className="absolute -left-1.5 -top-1.5 z-10 grid size-5 place-items-center rounded-full bg-indigo-600 text-[10px] font-bold text-white shadow-xs">
                         {gIdx + 1}
@@ -584,7 +928,6 @@ export default function InwardNew() {
                         <input
                           type="file"
                           accept="image/*"
-                          capture="environment"
                           className="sr-only"
                           aria-label={`Upload cloth image ${gIdx + 1}`}
                           onChange={(e) => {
@@ -595,19 +938,18 @@ export default function InwardNew() {
                         {savedImg ? (
                           <img src={savedImg} alt={`Cloth ${gIdx + 1}`} className="size-full object-cover" />
                         ) : (
-                          <span className="px-1.5 text-[11px] font-semibold leading-tight text-slate-500 group-hover:text-indigo-700">
-                            📷
+                          <span className="flex flex-col items-center px-1.5 text-[11px] font-semibold leading-tight text-slate-500 group-hover:text-indigo-700">
+                            <CameraIcon className="size-5 text-slate-400 group-hover:text-indigo-600" />
                             <span className="mt-1 block">Add Cloth Photo</span>
                           </span>
                         )}
                       </label>
                     </div>
-                    <div className="flex w-full items-center justify-center gap-1.5">
+                    <div className="flex w-full flex-wrap items-center justify-center gap-1">
                       <label className="cursor-pointer rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100">
                         <input
                           type="file"
                           accept="image/*"
-                          capture="environment"
                           className="sr-only"
                           onChange={(e) => {
                             onClothImagePick(e.target.files?.[0])
@@ -616,6 +958,15 @@ export default function InwardNew() {
                         />
                         {savedImg ? 'Change' : 'Upload'}
                       </label>
+                      <button
+                        type="button"
+                        onClick={() => setCameraGroupId(group.id)}
+                        aria-label={`Capture live photo for cloth ${gIdx + 1}`}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                      >
+                        <CameraIcon className="size-3" />
+                        Camera
+                      </button>
                       {savedImg && (
                         <button
                           type="button"
@@ -643,8 +994,19 @@ export default function InwardNew() {
                           options={knownFabrics}
                           placeholder="e.g. ZURIC 4 way lycra"
                           onValue={(v) => setGroup(group.id, { fabricName: v })}
+                          addNewLabel="Fabric Master"
+                          onAddNew={(v) => setStandalonePrompt({ kind: 'fabric', name: v, groupId: group.id })}
                           className="!min-h-8 h-8 text-xs font-medium"
                         />
+                        {group.fabricName.trim() && !findFabric(group.fabricName) && (
+                          <button
+                            type="button"
+                            onClick={() => setStandalonePrompt({ kind: 'fabric', name: group.fabricName.trim(), groupId: group.id })}
+                            className="mt-0.5 block text-left text-[10px] font-semibold text-indigo-700 hover:underline"
+                          >
+                            New fabric · Save full details →
+                          </button>
+                        )}
                       </div>
                       <div>
                         <label className="mb-0.5 block text-[11px] font-medium text-slate-600">
@@ -942,6 +1304,80 @@ export default function InwardNew() {
           Save &amp; Print Packing Slip
         </Button>
       </ActionBar>
+
+      <QuickAddSupplierModal
+        open={activePrompt?.kind === 'supplier'}
+        subtitle={activeSubtitle}
+        initial={
+          activePrompt?.kind === 'supplier'
+            ? {
+                name: activePrompt.name,
+                city: f.supplierLocation.trim(),
+                transportName: f.transport.trim(),
+              }
+            : undefined
+        }
+        onClose={() => (activeFromQueue ? setSaveQueue(null) : setStandalonePrompt(null))}
+        onSkip={activeFromQueue ? () => advanceSaveQueue() : undefined}
+        onSaved={(saved) => applySupplierSaved(saved, activeFromQueue)}
+      />
+
+      <QuickAddTransportModal
+        open={activePrompt?.kind === 'transport'}
+        subtitle={activeSubtitle}
+        supplierInfo={
+          matchedSupplier
+            ? {
+                name: matchedSupplier.name,
+                mobile: matchedSupplier.mobile,
+                city: matchedSupplier.city || f.supplierLocation.trim(),
+                gstNo: matchedSupplier.gstNo,
+                address: matchedSupplier.address,
+                category: matchedSupplier.category,
+              }
+            : f.supplier.trim()
+              ? { name: f.supplier.trim(), city: f.supplierLocation.trim() }
+              : undefined
+        }
+        initial={activePrompt?.kind === 'transport' ? { name: activePrompt.name } : undefined}
+        onClose={() => (activeFromQueue ? setSaveQueue(null) : setStandalonePrompt(null))}
+        onSkip={activeFromQueue ? () => advanceSaveQueue() : undefined}
+        onSaved={(saved) => applyTransportSaved(saved, activeFromQueue)}
+      />
+
+      <QuickAddFabricModal
+        open={activePrompt?.kind === 'fabric'}
+        subtitle={activeSubtitle}
+        initial={
+          activePrompt?.kind === 'fabric'
+            ? {
+                name: activePrompt.name,
+                supplierName: f.supplier.trim(),
+                purchaseUnit: activeFabricGroup?.rolls[0]?.unit === 'm' ? 'mtr' : 'kgs',
+                purchaseRate: activeFabricGroup?.price ?? '',
+                gsm: activeFabricGroup?.gsm ?? '',
+                width: activeFabricGroup?.width ?? '',
+                image: activeFabricGroup?.image ?? '',
+              }
+            : undefined
+        }
+        onClose={() => (activeFromQueue ? setSaveQueue(null) : setStandalonePrompt(null))}
+        onSkip={activeFromQueue ? () => advanceSaveQueue() : undefined}
+        onSaved={(saved) => activePrompt?.kind === 'fabric' && applyFabricSaved(saved, activePrompt.name, activeFromQueue)}
+      />
+
+      <CameraCaptureModal
+        open={cameraGroupId !== null}
+        title="Capture Cloth Photo"
+        onClose={() => setCameraGroupId(null)}
+        onCapture={(dataUrl) => {
+          if (!cameraGroupId) return
+          const target = colourGroups.find((g) => g.id === cameraGroupId)
+          setGroup(cameraGroupId, { image: dataUrl })
+          const key = target?.colour.trim().toLowerCase()
+          if (target && key) saveColourImage(target.colour, dataUrl)
+        }}
+      />
     </>
   )
 }

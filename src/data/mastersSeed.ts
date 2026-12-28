@@ -189,5 +189,6 @@ export function ensureMasters(masters?: MastersData): MastersData {
     transports: masters.transports ?? [],
     fabrics: masters.fabrics ?? [],
     boms: masters.boms ?? defaults.boms,
+    purchaseOrders: masters.purchaseOrders ?? [],
   }
 }

@@ -678,7 +678,9 @@ export function sendOptions(p: Production): SendOption[] {
 
 /** Stages the owner can still add or remove: everything except Dispatching and ones already sent */
 export const editableUnits = (p: Production): UnitId[] =>
-  UNIT_IDS.filter((u) => u !== 'dispatch' && (stepOf(p, u)?.status ?? 'not_started') === 'not_started')
+  [...new Set([...UNIT_IDS, ...p.steps.map((s) => s.unit)])].filter(
+    (u) => u !== 'dispatch' && (stepOf(p, u)?.status ?? 'not_started') === 'not_started',
+  )
 
 export function stepStatusLabel(s: Step): { label: string; tone: Tone } {
   switch (s.status) {

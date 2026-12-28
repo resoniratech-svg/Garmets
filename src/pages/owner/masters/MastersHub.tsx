@@ -12,20 +12,20 @@ export default function MastersHub() {
 
   const cards = [
     {
-      to: '/product-master',
-      icon: 'styles' as const,
-      title: 'Product Master',
-      sub: 'Styles & designs categorized by product, with BOM & making charges',
-      stats: `${productCategories.length} categories · ${db.styles.length} styles`,
-      accent: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    },
-    {
       to: '/masters/party',
       icon: 'party' as const,
       title: 'Party Master',
       sub: 'Suppliers, customers & job work units with full GST & address details',
       stats: `${m.suppliers.length} suppliers · ${m.customers.length} customers · ${m.jobUnits.length} job units`,
       accent: 'bg-amber-50 text-amber-800 border-amber-200',
+    },
+    {
+      to: '/product-master',
+      icon: 'styles' as const,
+      title: 'Product Master',
+      sub: 'Styles & designs categorized by product, with BOM & making charges',
+      stats: `${productCategories.length} categories · ${db.styles.length} styles`,
+      accent: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     },
     {
       to: '/masters/transport',
@@ -50,6 +50,14 @@ export default function MastersHub() {
       sub: 'Fabric stock, leftover pieces & raw material inventory',
       stats: `${stockFabrics.length} fabrics · ${(db.materials ?? []).length} raw materials`,
       accent: 'bg-teal-50 text-teal-700 border-teal-200',
+    },
+    {
+      to: '/masters/purchase',
+      icon: 'inward' as const,
+      title: 'Purchase Master',
+      sub: 'Purchase Orders (PO) & live inward purchase ledger linked to Suppliers, Transports & Fabrics',
+      stats: `${(m.purchaseOrders ?? []).length} POs · ${db.inwards.filter((i) => i.kind !== 'balanceReturn').length} inward bills`,
+      accent: 'bg-rose-50 text-rose-700 border-rose-200',
     },
     {
       to: '/masters/bom',

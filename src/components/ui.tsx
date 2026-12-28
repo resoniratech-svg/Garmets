@@ -140,12 +140,16 @@ export function Combo({
   options,
   className,
   numeric,
+  onAddNew,
+  addNewLabel,
   ...rest
 }: Omit<ComponentProps<'input'>, 'value' | 'onChange' | 'type'> & {
   value: string
   onValue: (v: string) => void
   options: string[]
   numeric?: boolean
+  onAddNew?: (value: string) => void
+  addNewLabel?: string
 }) {
   const [open, setOpen] = useState(false)
   const [typed, setTyped] = useState(false)
@@ -203,8 +207,25 @@ export function Combo({
       {open && (list.length > 0 || isNew) && (
         <ul role="listbox" className="absolute z-40 mt-1 max-h-64 w-full overflow-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
           {isNew && (
-            <li className="px-3 py-2 text-sm text-slate-500">
-              New: <b className="text-slate-800">{value.trim()}</b> — keep typing or pick below
+            <li>
+              {onAddNew ? (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setOpen(false)
+                    onAddNew(value.trim())
+                  }}
+                  className="flex min-h-11 w-full items-center gap-1.5 bg-indigo-50/70 px-3 text-left text-sm font-semibold text-indigo-700 hover:bg-indigo-100"
+                >
+                  <span>+ Add &ldquo;{value.trim()}&rdquo;{addNewLabel ? ` to ${addNewLabel}` : ''}</span>
+                </button>
+              ) : (
+                <div className="px-3 py-2 text-sm text-slate-500">
+                  New: <b className="text-slate-800">{value.trim()}</b> — keep typing or pick below
+                </div>
+              )}
             </li>
           )}
           {list.map((o) => (

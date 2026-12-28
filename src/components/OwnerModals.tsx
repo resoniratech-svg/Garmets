@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { CHARGE_BASES, productionTypeInfo, UNIT_IDS, unitChargeKey, unitInfo } from '../data/constants'
+import { allSectionOrder, CHARGE_BASES, productionTypeInfo, unitChargeKey, unitInfo } from '../data/constants'
 import { costBreakdown, currentIssueNo, currentStep, defaultIssuedQty, editableUnits, fabricWastage, fabricIssued, isJobWork, jobWorkerNames, jobWorkPending, neverSent, nextIssueNo, productionTypeOf, resolveVendorRate, sendOptions, stepOf } from '../data/derived'
 import { fmtDate, money, num, qty, round2, toNum } from '../data/format'
 import { useData } from '../data/store'
@@ -515,9 +515,10 @@ export function StagesModal({ productionId, onClose }: { productionId: string | 
   const ptInfo = productionTypeInfo(pt)
   const ticked = changed ?? p.steps.map((s) => s.unit)
   const toggle = (u: UnitId) => setChanged(ticked.includes(u) ? ticked.filter((x) => x !== u) : [...ticked, u])
+  const sectionIds = allSectionOrder(db)
   const resetDefaults = () => {
-    const locked = UNIT_IDS.filter((u) => !editable.includes(u))
-    setChanged(UNIT_IDS.filter((u) => locked.includes(u) || ptInfo.defaultUnits.includes(u)))
+    const locked = sectionIds.filter((u) => !editable.includes(u))
+    setChanged(sectionIds.filter((u) => locked.includes(u) || ptInfo.defaultUnits.includes(u)))
   }
   const save = () => {
     if (run(() => setStages(p.id, ticked), 'Stages updated ✓')) onClose()
@@ -549,7 +550,7 @@ export function StagesModal({ productionId, onClose }: { productionId: string | 
         </button>
       </div>
       <div className="space-y-2">
-        {UNIT_IDS.map((u) => {
+        {sectionIds.map((u) => {
           const locked = !editable.includes(u)
           const step = stepOf(p, u)
           const isDefault = ptInfo.defaultUnits.includes(u)

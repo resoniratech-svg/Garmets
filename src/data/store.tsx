@@ -3,7 +3,7 @@ import { isSupabaseConfigured } from '../lib/supabase'
 import { loadDbFromSupabase, saveDbToSupabase } from './supabaseSync'
 import * as api from './api'
 import * as flow from './flowApi'
-import { emptyCharges, USERS } from './constants'
+import { emptyCharges, setSectionLabelOverrides, USERS } from './constants'
 import { buildDemo, buildFullAvailableDemo, buildPermanentFourColourInward, DEFAULT_CLOTH_SWATCHES, PERMANENT_4COL_INWARD_ID, seedVendorRates } from './demo'
 import { ensureMasters } from './mastersSeed'
 import { summarizeColourCuttings } from './derived'
@@ -28,6 +28,7 @@ import type {
   ProcessChargeConfig,
   ProductMasterConfig,
   Production,
+  PurchaseOrder,
   RawMaterialItem,
   SlipSettings,
   StyleMaster,
@@ -74,6 +75,10 @@ export function migrate(db: DB): DB {
   }
   db.vendorRates ??= []
   db.colourImages ??= {}
+  db.customSections ??= []
+  db.sectionLabels ??= {}
+  db.hiddenSections ??= []
+  setSectionLabelOverrides(db.sectionLabels)
   if (!db.masters) {
     db.masters = ensureMasters(db.masters)
   } else {
@@ -403,6 +408,7 @@ interface DataContext {
   saveProductConfig: (config: ProductMasterConfig) => ProductMasterConfig
   saveSupplier: (input: Omit<SupplierMaster, 'id'>, id?: string) => SupplierMaster
   deleteSupplier: (id: string) => void
+  linkTransportToSupplier: (supplierName: string, transportName: string) => void
   saveCustomer: (input: Omit<CustomerMaster, 'id'>, id?: string) => CustomerMaster
   deleteCustomer: (id: string) => void
   saveJobUnit: (input: Omit<JobUnitMaster, 'id'>, id?: string) => JobUnitMaster
@@ -413,6 +419,9 @@ interface DataContext {
   deleteFabricMaster: (id: string) => void
   saveBomTemplate: (input: Omit<BomTemplate, 'id'>, id?: string) => BomTemplate
   deleteBomTemplate: (id: string) => void
+  savePurchaseOrder: (input: api.PurchaseOrderInput, id?: string) => PurchaseOrder
+  deletePurchaseOrder: (id: string) => void
+  markPurchaseOrderReceived: (poId: string, inwardId: string, inwardNo: string) => void
   assignCuttingMaster: (productionId: string, entryId: string, masterName: string, note?: string) => void
   saveCuttingNotes: (productionId: string, entryId: string, notes: string) => void
   setCuttingStatus: (productionId: string, entryId: string, status: CuttingMasterStatus) => void
@@ -457,6 +466,9 @@ type Bound<F> = F extends (db: DB, ...args: infer A) => infer R ? (...args: A) =
 /** New format actions (people, cuttings, issues), bound to the live data */
 export type FlowActions = {
   [K in
+    | 'addCustomSection'
+    | 'renameCustomSection'
+    | 'deleteCustomSection'
     | 'savePerson'
     | 'deletePerson'
     | 'createProductionV2'
@@ -532,6 +544,33 @@ export function DataProvider({ children }: { children: ReactNode }) {
     try {
       const remote = await loadDbFromSupabase()
       if (remote) {
+        remote.sectionLabels ??= ref.current.sectionLabels ?? {}
+        remote.hiddenSections ??= ref.current.hiddenSections ?? []
+        if (remote.masters && ref.current.masters?.purchaseOrders?.length && !remote.masters.purchaseOrders?.length) {
+          remote.masters.purchaseOrders = ref.current.masters.purchaseOrders
+        }
+        // Preserve locally stored multi-transport lists & GST state codes when remote schema lacks those columns
+        if (remote.masters?.suppliers && ref.current.masters?.suppliers) {
+          for (const rs of remote.masters.suppliers) {
+            const ls = ref.current.masters.suppliers.find((x) => x.id === rs.id)
+            if (ls?.transports?.length && !rs.transports?.length) rs.transports = ls.transports
+            if (ls?.gstStateCode && !rs.gstStateCode) rs.gstStateCode = ls.gstStateCode
+          }
+        }
+        if (remote.masters?.transports && ref.current.masters?.transports) {
+          for (const rt of remote.masters.transports) {
+            const lt = ref.current.masters.transports.find((x) => x.id === rt.id)
+            if (lt?.gstStateCode && !rt.gstStateCode) rt.gstStateCode = lt.gstStateCode
+          }
+        }
+        // Preserve locally stored transport freight fields when remote schema lacks those columns
+        for (const rInw of remote.inwards) {
+          const loc = ref.current.inwards.find((x) => x.id === rInw.id)
+          if (loc) {
+            if (rInw.transportFreight === undefined && loc.transportFreight !== undefined) rInw.transportFreight = loc.transportFreight
+            if (rInw.transportFreightPaid === undefined && loc.transportFreightPaid !== undefined) rInw.transportFreightPaid = loc.transportFreightPaid
+          }
+        }
         const upgraded = migrate(remote)
         ref.current = upgraded
         localStorage.setItem(DB_KEY, JSON.stringify(upgraded))
@@ -562,6 +601,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const mutate = useCallback(<R,>(fn: (d: DB) => R): R => {
     const draft = structuredClone(ref.current)
     const result = fn(draft)
+    setSectionLabelOverrides(draft.sectionLabels)
     ref.current = draft
     localStorage.setItem(DB_KEY, JSON.stringify(draft))
     setDb(draft)
@@ -579,6 +619,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       flow: Object.fromEntries(
         (
           [
+            'addCustomSection',
+            'renameCustomSection',
+            'deleteCustomSection',
             'savePerson',
             'deletePerson',
             'createProductionV2',
@@ -708,6 +751,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       deleteSupplier: (id) => {
         mutate((d) => api.deleteSupplier(d, id))
       },
+      linkTransportToSupplier: (supplierName, transportName) => {
+        mutate((d) => api.linkTransportToSupplier(d, supplierName, transportName))
+      },
       saveCustomer: (input, id) => mutate((d) => api.saveCustomer(d, input, id)),
       deleteCustomer: (id) => {
         mutate((d) => api.deleteCustomer(d, id))
@@ -727,6 +773,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
       saveBomTemplate: (input, id) => mutate((d) => api.saveBomTemplate(d, input, id)),
       deleteBomTemplate: (id) => {
         mutate((d) => api.deleteBomTemplate(d, id))
+      },
+      savePurchaseOrder: (input, id) => mutate((d) => api.savePurchaseOrder(d, input, id)),
+      deletePurchaseOrder: (id) => {
+        mutate((d) => api.deletePurchaseOrder(d, id))
+      },
+      markPurchaseOrderReceived: (poId, inwardId, inwardNo) => {
+        mutate((d) => api.markPurchaseOrderReceived(d, poId, inwardId, inwardNo))
       },
       assignCuttingMaster: (productionId, entryId, masterName, note) => {
         mutate((d) => api.assignCuttingMaster(d, productionId, entryId, masterName, note))

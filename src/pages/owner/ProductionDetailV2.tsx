@@ -7,6 +7,7 @@ import { CuttingFormView, CuttingStatusBadge, IssueStatusBadge, JobCardView, Pan
 import { Badge, Button, Card, cx, Field, Modal, NumInput, PageTitle, Segmented, TextArea, useRun } from '../../components/ui'
 import {
   chargesByPerson,
+  cuttingDisplayColour,
   cuttingLabel,
   cuttingSummary,
   cuttingsOf,
@@ -36,7 +37,7 @@ export default function ProductionDetailV2({ p }: { p: Production }) {
   const status = newFormatStatus(p)
   const closed = !!p.closedAt
   const fabricName = pieceFabric(p, db) || p.style?.fabric || 'Fabric'
-  const [editing, setEditing] = useState<{ cutting?: Cutting } | null>(null)
+  const [editing, setEditing] = useState<{ cutting?: Cutting; endBitsFrom?: { label: string; qty: number; colour: string } } | null>(null)
   const [checking, setChecking] = useState<Cutting | null>(null)
   const [viewIssue, setViewIssue] = useState<Issue | null>(null)
   const [sendOpen, setSendOpen] = useState(false)
@@ -79,7 +80,22 @@ export default function ProductionDetailV2({ p }: { p: Production }) {
         ) : (
           <div className="space-y-3">
             {cs.map((c) => (
-              <CuttingCard key={c.id} p={p} c={c} onEdit={() => setEditing({ cutting: c })} onCheck={() => setChecking(c)} />
+              <CuttingCard
+                key={c.id}
+                p={p}
+                c={c}
+                onEdit={() => setEditing({ cutting: c })}
+                onCheck={() => setChecking(c)}
+                onUseEndBits={(qty) =>
+                  setEditing({
+                    endBitsFrom: {
+                      label: cuttingLabel(c),
+                      qty,
+                      colour: cuttingDisplayColour(db, p, c),
+                    },
+                  })
+                }
+              />
             ))}
           </div>
         )}
@@ -104,7 +120,8 @@ export default function ProductionDetailV2({ p }: { p: Production }) {
               return (
                 <li key={r.key} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
                   <span>
-                    <b>{describeParts(p, [{ cuttingId: c.id, sizes: r.sizes }])}</b> · {c.colour} · {c.styleSnapshot.styleName}
+                    <b>{describeParts(p, [{ cuttingId: c.id, sizes: r.sizes }])}</b>
+                    {cuttingDisplayColour(db, p, c) ? ` · ${cuttingDisplayColour(db, p, c)}` : ''} · {c.styleSnapshot.styleName}
                   </span>
                   <span className="text-slate-600">
                     {num(r.total)} pcs · from {r.from === 'cutting' ? 'Cutting' : sectionName(r.from)}
@@ -153,7 +170,14 @@ export default function ProductionDetailV2({ p }: { p: Production }) {
       <SummaryCard p={p} onEndBits={endBitsCutting} onReturn={() => setReturnOpen(true)} />
       <CostingCard p={p} />
 
-      {editing && <CuttingEditModal p={p} cutting={editing.cutting} onClose={() => setEditing(null)} />}
+      {editing && (
+        <CuttingEditModal
+          p={p}
+          cutting={editing.cutting}
+          endBitsFrom={editing.endBitsFrom}
+          onClose={() => setEditing(null)}
+        />
+      )}
       {checking && <CuttingCheckModal p={p} c={cs.find((x) => x.id === checking.id) ?? checking} onClose={() => setChecking(null)} />}
       {viewIssue && <IssueModal p={p} issue={iss.find((x) => x.id === viewIssue.id) ?? viewIssue} onClose={() => setViewIssue(null)} />}
       {sendOpen && <SendNextModal p={p} onClose={() => setSendOpen(false)} />}
@@ -207,19 +231,40 @@ function FabricCard({ p, fabricName }: { p: Production; fabricName: string }) {
   )
 }
 
-function CuttingCard({ p, c, onEdit, onCheck }: { p: Production; c: Cutting; onEdit: () => void; onCheck: () => void }) {
+function CuttingCard({
+  p,
+  c,
+  onEdit,
+  onCheck,
+  onUseEndBits,
+}: {
+  p: Production
+  c: Cutting
+  onEdit: () => void
+  onCheck: () => void
+  onUseEndBits: (qty: number) => void
+}) {
   const { db, flow } = useData()
   const run = useRun()
   const u = p.measure === 'kg' ? 'kg' : 'm'
   const person = db.people?.find((x) => x.id === c.personId)
   const states = sizeStates(p).filter((s) => s.cuttingId === c.id)
   const where = [...new Set(states.map((s) => (s.state === 'active' && s.issue ? `${sectionName(s.issue.section)} (${personName(db.people, s.issue.personId)})` : s.state === 'done' ? 'Dispatched' : s.issue ? `back from ${sectionName(s.issue.section)}` : 'ready')))]
+  const bal = c.form
+    ? Math.round(((c.form.balance ?? ((c.fabricToUse ?? c.form.rollWeight) - c.form.consumedFabric)) + Number.EPSILON) * 1000) / 1000
+    : null
+  const isOver = bal != null && bal < -0.004
+  const hasEndBits = bal != null && bal > 0.004
+  const fmtBal = (n: number) => (n < -0.004 ? `−${num(Math.abs(n))}` : num(n))
   return (
     <article className={cx('rounded-xl border p-3 md:p-4', c.status === 'submitted' ? 'border-amber-300 bg-amber-50/40' : 'border-slate-200')} data-testid={`cutting-${c.no}`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="text-lg font-bold text-slate-900">
-            {cuttingLabel(c)} <span className="font-semibold text-slate-600">· {c.colour || 'colour?'}</span>
+            {cuttingLabel(c)}
+            {cuttingDisplayColour(db, p, c) && (
+              <span className="font-semibold text-slate-600"> · {cuttingDisplayColour(db, p, c)}</span>
+            )}
           </div>
           <div className="text-sm text-slate-700">
             {c.styleSnapshot.styleName || 'Style not chosen'} {c.styleSnapshot.styleId && `(${c.styleSnapshot.styleId})`} {c.styleSnapshot.product && `· ${c.styleSnapshot.product}`}
@@ -232,7 +277,7 @@ function CuttingCard({ p, c, onEdit, onCheck }: { p: Production; c: Cutting; onE
       </div>
       <div className="mt-3 grid gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
         <SizeGridView grid={c.sizeGrid} groups={c.sizeGroups} />
-        <div className="grid grid-cols-2 gap-2 self-start md:w-72">
+        <div className="grid grid-cols-2 gap-2 self-start md:w-80">
           <Stat label="Lay Marking AVG">
             {num(c.layMarkingAvg)} {u}
           </Stat>
@@ -243,6 +288,25 @@ function CuttingCard({ p, c, onEdit, onCheck }: { p: Production; c: Cutting; onE
               <Stat label="Consumed Fabric">
                 {num(c.form.consumedFabric)} {u}
               </Stat>
+              {bal != null && (
+                <div
+                  className={cx(
+                    'col-span-2 rounded-lg border px-3 py-2',
+                    isOver
+                      ? 'border-red-200 bg-red-50/70'
+                      : hasEndBits
+                        ? 'border-emerald-200 bg-emerald-50/70'
+                        : 'border-slate-200 bg-slate-50',
+                  )}
+                >
+                  <div className={cx('text-xs font-medium', isOver ? 'text-red-700' : hasEndBits ? 'text-emerald-700' : 'text-slate-500')}>
+                    {isOver ? 'Extra Fabric Taken' : 'Balance (End Bits)'}
+                  </div>
+                  <div className={cx('text-lg font-bold tabular-nums', isOver ? 'text-red-600' : hasEndBits ? 'text-emerald-700' : 'text-slate-900')}>
+                    {fmtBal(bal)} {u}
+                  </div>
+                </div>
+              )}
             </>
           )}
         </div>
@@ -278,18 +342,43 @@ function CuttingCard({ p, c, onEdit, onCheck }: { p: Production; c: Cutting; onE
               View cutting
             </Button>
           )}
+          {hasEndBits && bal != null && (
+            <Button variant="secondary" className="border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100" onClick={() => onUseEndBits(bal)}>
+              Use End Bits ({num(bal)} {u}) →
+            </Button>
+          )}
         </div>
       )}
     </article>
   )
 }
 
-function CuttingEditModal({ p, cutting, onClose }: { p: Production; cutting?: Cutting; onClose: () => void }) {
+function CuttingEditModal({
+  p,
+  cutting,
+  endBitsFrom,
+  onClose,
+}: {
+  p: Production
+  cutting?: Cutting
+  endBitsFrom?: { label: string; qty: number; colour: string }
+  onClose: () => void
+}) {
   const { flow } = useData()
   const run = useRun()
-  const [d, setD] = useState<CuttingDraft>(() => toCuttingDraft(cutting))
+  const u = p.measure === 'kg' ? 'kg' : 'm'
+  const [d, setD] = useState<CuttingDraft>(() => {
+    if (cutting) return toCuttingDraft(cutting)
+    const draft = toCuttingDraft()
+    if (endBitsFrom) {
+      draft.isEndBits = true
+      draft.fabricToUse = String(endBitsFrom.qty)
+      draft.colour = endBitsFrom.colour
+    }
+    return draft
+  })
   const nextNo = Math.max(0, ...cuttingsOf(p).map((c) => c.no)) + 1
-  const label = cutting ? cuttingLabel(cutting) : `C${nextNo}`
+  const label = cutting ? cuttingLabel(cutting) : endBitsFrom ? `C${nextNo} · End bits` : `C${nextNo}`
   const save = () => {
     const input = fromCuttingDraft(d)
     if (!input.sizeGrid.length) return run(() => { throw new Error('Fill at least one size in the grid') })
@@ -299,7 +388,7 @@ function CuttingEditModal({ p, cutting, onClose }: { p: Production; cutting?: Cu
     <Modal
       open
       onClose={onClose}
-      title={`${cutting ? 'Edit' : 'Add'} cutting ${label}`}
+      title={`${cutting ? 'Edit' : endBitsFrom ? 'Use End Bits ·' : 'Add'} cutting ${label}`}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -309,6 +398,12 @@ function CuttingEditModal({ p, cutting, onClose }: { p: Production; cutting?: Cu
         </>
       }
     >
+      {endBitsFrom && (
+        <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+          Using <b>{num(endBitsFrom.qty)} {u}</b> end bits balance from <b>{endBitsFrom.label}</b>
+          {endBitsFrom.colour ? ` (${endBitsFrom.colour})` : ''}. Fabric is already selected — choose the style, sizes, Lay AVG &amp; cutting person below.
+        </div>
+      )}
       <CuttingFields value={d} onChange={setD} fabric={p.style?.fabric ?? ''} measure={p.measure} label={label} />
     </Modal>
   )
@@ -325,7 +420,7 @@ function CuttingCheckModal({ p, c, onClose }: { p: Production; c: Cutting; onClo
     <Modal
       open
       onClose={onClose}
-      title={`${canCheck ? 'Check' : 'Cutting'} ${cuttingLabel(c)} · ${c.colour}`}
+      title={`${canCheck ? 'Check' : 'Cutting'} ${cuttingLabel(c)}${cuttingDisplayColour(db, p, c) ? ` · ${cuttingDisplayColour(db, p, c)}` : ''}`}
       footer={
         canCheck &&
         (back ? (
@@ -475,13 +570,24 @@ function SummaryCard({ p, onEndBits, onReturn }: { p: Production; onEndBits: () 
             {cs.map((c) => (
               <tr key={c.id}>
                 <td className="px-3 py-2 font-semibold whitespace-nowrap">{cuttingLabel(c)}</td>
-                <td className="px-3 py-2">{c.colour || '—'}</td>
+                <td className="px-3 py-2">{cuttingDisplayColour(db, p, c) || '—'}</td>
                 <td className="px-3 py-2">{c.styleSnapshot.styleName || '—'}</td>
                 <td className="px-3 py-2">{personName(db.people, c.personId)}</td>
                 <td className="px-3 py-2 text-right">{q(c.form?.rollWeight)}</td>
                 <td className="px-3 py-2 text-right">{q(c.form?.cuttingQty)}</td>
                 <td className="px-3 py-2 text-right">{q(c.form?.consumedFabric)}</td>
-                <td className="px-3 py-2 text-right">{q(c.form?.balance)}</td>
+                <td
+                  className={cx(
+                    'px-3 py-2 text-right font-semibold tabular-nums',
+                    c.form?.balance != null && c.form.balance < -0.004
+                      ? 'text-red-600'
+                      : c.form?.balance != null && c.form.balance > 0.004
+                        ? 'text-emerald-700'
+                        : '',
+                  )}
+                >
+                  {c.form?.balance != null ? (c.form.balance < -0.004 ? `−${num(Math.abs(c.form.balance))}` : num(c.form.balance)) : '—'}
+                </td>
                 <td className="px-3 py-2">
                   <CuttingStatusBadge c={c} />
                 </td>
@@ -504,7 +610,9 @@ function SummaryCard({ p, onEndBits, onReturn }: { p: Production; onEndBits: () 
           {num(s.sumConsumed)} {u}
         </Stat>
         <Stat label="Σ Balance">
-          {num(s.sumBalance)} {u}
+          <span className={s.sumBalance < -0.004 ? 'text-red-600' : s.sumBalance > 0.004 ? 'text-emerald-700' : undefined}>
+            {s.sumBalance < -0.004 ? `−${num(Math.abs(s.sumBalance))}` : num(s.sumBalance)} {u}
+          </span>
         </Stat>
         <div className="min-w-0 rounded-lg bg-indigo-600 px-3 py-2 text-white">
           <div className="text-xs font-medium text-indigo-100">End bits = issued − Σ consumed</div>

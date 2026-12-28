@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react'
-import { NEXT_SECTIONS } from '../../data/constants'
+import { allNextSections } from '../../data/constants'
 import { canSend, cuttingLabel, cuttingsOf, partsReadyForNext, personName, sectionChargeOf, sectionName, sizeStates, sortSizes } from '../../data/derived'
 import { money, num, toNum } from '../../data/format'
 import { useData } from '../../data/store'
 import type { Cutting, JobCardBomItem, Production, SectionId } from '../../data/types'
+import { CameraCaptureModal, CameraIcon } from '../CameraCaptureModal'
 import { Button, cx, Field, Modal, NumInput, Select, TextArea, useRun } from '../ui'
 
 interface Row {
@@ -77,6 +78,7 @@ export function SendNextModal({ p, onClose }: { p: Production; onClose: () => vo
   const [work, setWork] = useState('')
   const [how, setHow] = useState('')
   const [photos, setPhotos] = useState<string[]>([])
+  const [cameraOpen, setCameraOpen] = useState(false)
   const [bomPick, setBomPick] = useState<Record<string, { on: boolean; qty: string; unit: string }>>({})
   const [charge, setCharge] = useState<string | null>(null)
 
@@ -131,6 +133,7 @@ export function SendNextModal({ p, onClose }: { p: Production; onClose: () => vo
   }
 
   return (
+    <>
     <Modal
       open
       onClose={onClose}
@@ -208,7 +211,7 @@ export function SendNextModal({ p, onClose }: { p: Production; onClose: () => vo
               }}
             >
               <option value="">Choose the section…</option>
-              {NEXT_SECTIONS.map((s) => (
+              {allNextSections(db).map((s) => (
                 <option key={s} value={s}>
                   {sectionName(s)}
                 </option>
@@ -248,19 +251,29 @@ export function SendNextModal({ p, onClose }: { p: Production; onClose: () => vo
                 </div>
               ))}
               {photos.length < 4 && (
-                <label className="grid size-20 cursor-pointer place-items-center rounded-lg border border-dashed border-slate-400 text-center text-xs font-semibold text-slate-600 hover:bg-slate-50">
-                  + Photo
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="sr-only"
-                    onChange={async (e) => {
-                      const f = e.target.files?.[0]
-                      e.target.value = ''
-                      if (f) setPhotos([...photos, await photoToDataUrl(f)])
-                    }}
-                  />
-                </label>
+                <>
+                  <label className="grid size-20 cursor-pointer place-items-center rounded-lg border border-dashed border-slate-400 text-center text-xs font-semibold text-slate-600 hover:bg-slate-50">
+                    + Photo
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="sr-only"
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0]
+                        e.target.value = ''
+                        if (f) setPhotos([...photos, await photoToDataUrl(f)])
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setCameraOpen(true)}
+                    className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-emerald-400 bg-emerald-50/40 text-center text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                  >
+                    <CameraIcon className="size-5" />
+                    Camera
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -320,6 +333,13 @@ export function SendNextModal({ p, onClose }: { p: Production; onClose: () => vo
         )}
       </div>
     </Modal>
+    <CameraCaptureModal
+      open={cameraOpen}
+      title="Capture Design / Sample Photo"
+      onClose={() => setCameraOpen(false)}
+      onCapture={(dataUrl) => setPhotos((prev) => (prev.length < 4 ? [...prev, dataUrl] : prev))}
+    />
+    </>
   )
 }
 

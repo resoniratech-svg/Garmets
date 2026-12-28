@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { CUTTING_STATUS_META, DEPT_STATUS_META, emptyCharges, emptyProcessCharges, UNITS, unitInfo } from '../data/constants'
+import { allUnits, CUTTING_STATUS_META, DEPT_STATUS_META, emptyCharges, emptyProcessCharges, unitInfo } from '../data/constants'
 import { cuttingEntriesOf, cuttingEntryRawMaterial, isStopped, round3, currentCode } from '../data/derived'
 import { fmtDate, num, qty, toNum } from '../data/format'
 import { useData } from '../data/store'
@@ -621,7 +621,7 @@ export function DownstreamAssignmentPanel({ production }: { production: Producti
   const { db, assignDepartmentCuttings, addConditionalRoute, updateConditionalRouteProgress } = useData()
   const run = useRun()
   const entries = cuttingEntriesOf(production)
-  const downstreamUnits = UNITS.filter((u) => u.id !== 'cutting')
+  const downstreamUnits = allUnits(db).filter((u) => u.id !== 'cutting')
 
   const [dept, setDept] = useState<UnitId>('printing')
   const [pickedIds, setPickedIds] = useState<string[]>([])

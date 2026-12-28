@@ -1,4 +1,4 @@
-export type UnitId =
+export type BuiltInUnitId =
   | 'cutting'
   | 'stitching'
   | 'khaja'
@@ -9,6 +9,9 @@ export type UnitId =
   | 'steam'
   | 'packing'
   | 'dispatch'
+
+export type CustomSectionId = `custom:${string}`
+export type UnitId = BuiltInUnitId | CustomSectionId
 
 export type Role = 'owner' | UnitId
 export type Measure = 'kg' | 'm'
@@ -71,6 +74,8 @@ export interface Inward {
   supplier: string
   supplierLocation?: string
   transport?: string
+  transportFreight?: number
+  transportFreightPaid?: boolean
   lrNo?: string
   /** Whole number of parcels/bags in the lot */
   lot?: number
@@ -741,8 +746,11 @@ export interface SupplierMaster {
   pinNo: string
   state: string
   gstNo: string
+  gstStateCode?: string
   transportName: string
   crossingTransport: string
+  /** Additional transports linked to this supplier */
+  transports?: string[]
 }
 
 export interface CustomerMaster {
@@ -776,6 +784,7 @@ export interface TransportMaster {
   address: string
   city: string
   gstNo: string
+  gstStateCode?: string
   transportType: string
   contactPerson: string
   mobile: string
@@ -842,6 +851,39 @@ export interface BomTemplate {
   sizePrices: BomTemplateSizeRow[]
 }
 
+export type PurchaseOrderStatus = 'Draft' | 'Ordered' | 'Partially Received' | 'Received' | 'Cancelled'
+
+export interface PurchaseOrderItem {
+  id: string
+  fabricMasterId?: string
+  fabricName: string
+  colour?: string
+  gsm?: string
+  width?: string
+  qty: number
+  unit: Measure
+  rate: number
+}
+
+export interface PurchaseOrder {
+  id: string
+  poNo: string
+  poDate: string
+  expectedDate?: string
+  supplierId?: string
+  supplierName: string
+  supplierLocation?: string
+  gstStateCode?: string
+  transportId?: string
+  transportName?: string
+  status: PurchaseOrderStatus
+  notes?: string
+  linkedInwardId?: string
+  linkedInwardNo?: string
+  items: PurchaseOrderItem[]
+  createdAt: string
+}
+
 export interface MastersData {
   productConfig: ProductMasterConfig
   suppliers: SupplierMaster[]
@@ -850,6 +892,7 @@ export interface MastersData {
   transports: TransportMaster[]
   fabrics: FabricMaster[]
   boms: BomTemplate[]
+  purchaseOrders?: PurchaseOrder[]
 }
 
 export interface DB {
@@ -865,9 +908,16 @@ export interface DB {
   colourImages?: Record<string, string>
   /** People who do the work (in-house or outside), by section */
   people?: Person[]
+  /** Custom sections manually added from People (persisted locally and recovered from Supabase records) */
+  customSections?: SectionId[]
+  /** Optional display name overrides for built-in sections */
+  sectionLabels?: Record<string, string>
+  /** Built-in sections hidden/deleted when unused */
+  hiddenSections?: SectionId[]
   nextInward: number
   nextProduction: number
   nextIssue: number
+  nextPo?: number
   /** data format version, for upgrades */
   version?: number
 }

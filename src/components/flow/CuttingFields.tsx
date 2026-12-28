@@ -1,12 +1,12 @@
 import { useMemo } from 'react'
-import { CHARGE_ROWS, COLOURS } from '../../data/constants'
+import { CHARGE_ROWS } from '../../data/constants'
 import { bomRowAmount, piecesPerLay, styleCode, withUsed } from '../../data/derived'
 import { blankStyle, snapshotOf, type CuttingInput } from '../../data/flowApi'
 import { money, num, toNum } from '../../data/format'
 import { useData } from '../../data/store'
 import type { Cutting, Measure, StyleMaster } from '../../data/types'
 import { uid } from '../../data/api'
-import { Button, Combo, cx, Field, inputCls, NumInput, Select } from '../ui'
+import { Button, cx, Field, inputCls, NumInput, Select } from '../ui'
 
 /* ---------- Draft ---------- */
 
@@ -195,8 +195,8 @@ export function SizeGridView({ grid, groups }: { grid: { size: string; value: nu
   if (!grid.length) return <span className="text-sm text-slate-400">No sizes yet</span>
   return (
     <div className="min-w-0">
-      <div className="max-w-full overflow-x-auto rounded-lg border border-slate-300">
-        <table className="text-center text-sm">
+      <div className="inline-block max-w-full overflow-x-auto rounded-lg border border-slate-300 align-top">
+        <table className="w-auto text-center text-sm">
           <tbody>
             <tr className="bg-slate-50">
               {grid.map((g) => (
@@ -267,7 +267,6 @@ export function CuttingFields({
   }
 
   const cutters = (db.people ?? []).filter((x) => x.sections.includes('cutting') && (x.active || x.id === value.personId))
-  const colours = withUsed(COLOURS, db.productions.flatMap((p) => (p.cuttings ?? []).map((c) => c.colour)))
   const bomPc = value.bom.reduce((sum, b) => sum + bomRowAmount({ qtyPerPiece: toNum(b.qty), rate: toNum(b.rate), unit: b.unit }), 0)
   const chargesPc = CHARGE_ROWS.reduce((sum, { key }) => sum + toNum(value.charges[key] ?? ''), 0)
   const styleOpt = (st: StyleMaster) => (
@@ -279,11 +278,8 @@ export function CuttingFields({
   return (
     <div className="space-y-5">
       <div className="grid gap-4 md:grid-cols-2">
-        <Field label="Cutting No">
+        <Field label="Cutting No" className="md:col-span-2">
           <div className={cx(inputCls, 'flex items-center bg-slate-50 font-semibold')}>{label}</div>
-        </Field>
-        <Field label="Colour" required>
-          <Combo value={value.colour} onValue={(v) => set({ colour: v, snapshot: { ...value.snapshot, colour: v } })} options={colours} placeholder="e.g. Black" />
         </Field>
         <Field label="Style" required>
           <Select value={value.styleId} onChange={(e) => pickStyle(e.target.value)}>

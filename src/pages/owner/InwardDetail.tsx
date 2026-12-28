@@ -123,9 +123,39 @@ export default function InwardDetail() {
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3 md:grid-cols-4">
           <Info label="Goods Received Date (GRD)">{fmtDate(inwardDate(inw))}</Info>
           <Info label="Inward No">{inw.no}</Info>
-          <Info label="Supplier Name">{inw.supplier}</Info>
+          <Info label="Supplier Name">
+            <Link
+              to={`/masters/party?tab=suppliers&q=${encodeURIComponent(inw.supplier)}`}
+              className="font-semibold text-indigo-700 hover:underline"
+            >
+              {inw.supplier}
+            </Link>
+          </Info>
           <Info label="Supplier Location">{inw.supplierLocation ?? inw.location}</Info>
-          <Info label="Transport Name">{inw.transport}</Info>
+          <Info label="Transport Name">
+            {inw.transport ? (
+              <Link
+                to={`/masters/transport?q=${encodeURIComponent(inw.transport)}`}
+                className="font-semibold text-sky-700 hover:underline"
+              >
+                {inw.transport}
+              </Link>
+            ) : (
+              ''
+            )}
+          </Info>
+          <Info label="Transport Freight">
+            {inw.transportFreight != null && inw.transportFreight > 0 ? (
+              <span className="inline-flex flex-wrap items-center gap-1.5">
+                <b className="tabular-nums">{money(inw.transportFreight)}</b>
+                <Badge tone={inw.transportFreightPaid ? 'green' : 'amber'}>
+                  {inw.transportFreightPaid ? 'Paid (Yes)' : 'Pending (No)'}
+                </Badge>
+              </span>
+            ) : (
+              <span className="text-slate-400">—</span>
+            )}
+          </Info>
           <Info label="LR No">{inw.lrNo}</Info>
           <Info label="LOT (parcels)">{inw.lot != null ? String(inw.lot) : inw.bags}</Info>
           <Info label="Bill No">{inw.billNo}</Info>
@@ -155,7 +185,12 @@ export default function InwardDetail() {
             return (
               <li key={fab.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
                 <div>
-                  <span className="font-semibold text-slate-900">{fab.name}</span>
+                  <Link
+                    to={`/masters/fabric?q=${encodeURIComponent(fab.name)}`}
+                    className="font-semibold text-purple-700 hover:underline"
+                  >
+                    {fab.name}
+                  </Link>
                   <span className="ml-2 text-slate-500">
                     @ {money(fab.price)}/{u}
                   </span>

@@ -17,6 +17,7 @@ import IssueJobCardPrint from './pages/IssueJobCardPrint'
 import UnitCutting from './pages/unit/UnitCutting'
 import UnitIssue from './pages/unit/UnitIssue'
 import BomMaster from './pages/owner/masters/BomMaster'
+import PurchaseMaster from './pages/owner/masters/PurchaseMaster'
 import FabricMasterPage from './pages/owner/masters/FabricMasterPage'
 import MastersHub from './pages/owner/masters/MastersHub'
 import PartyMaster from './pages/owner/masters/PartyMaster'
@@ -73,6 +74,7 @@ function AppRoutes() {
             <Route path="/masters/party" element={<PartyMaster />} />
             <Route path="/masters/transport" element={<TransportMaster />} />
             <Route path="/masters/fabric" element={<FabricMasterPage />} />
+            <Route path="/masters/purchase" element={<PurchaseMaster />} />
             <Route path="/masters/bom" element={<BomMaster />} />
             <Route path="/product-master" element={<Styles />} />
             <Route path="/product-master/category/:category" element={<Styles />} />

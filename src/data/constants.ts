@@ -1,4 +1,4 @@
-import type { ChargeBasis, ChargeKey, Charges, Measure, ProcessChargeConfig, ProductionType, Role, UnitId, User, WorkForm } from './types'
+import type { ChargeBasis, ChargeKey, Charges, DB, Measure, ProcessChargeConfig, ProductionType, Role, UnitId, User, WorkForm } from './types'
 
 export interface UnitInfo {
   id: UnitId
@@ -29,8 +29,103 @@ export const SECTION_ORDER: UnitId[] = ['cutting', 'printing', 'embroidery', 'st
 /** Sections a cutting can be sent to after cutting */
 export const NEXT_SECTIONS: UnitId[] = SECTION_ORDER.filter((s) => s !== 'cutting')
 
+export const CUSTOM_SECTION_PREFIX = 'custom:'
+
+export const isCustomSection = (id: string): boolean => id.startsWith(CUSTOM_SECTION_PREFIX)
+
+export const customSectionLabel = (id: string): string =>
+  isCustomSection(id) ? id.slice(CUSTOM_SECTION_PREFIX.length).trim() : id
+
+export function makeCustomSectionId(label: string): UnitId {
+  const clean = label.trim().replace(/\s+/g, ' ')
+  return `${CUSTOM_SECTION_PREFIX}${clean}` as UnitId
+}
+
+const CUSTOM_UNIT_PALETTE: { tag: string; dot: string }[] = [
+  { tag: 'bg-violet-50 text-violet-800 border-violet-200', dot: 'bg-violet-500' },
+  { tag: 'bg-rose-50 text-rose-800 border-rose-200', dot: 'bg-rose-500' },
+  { tag: 'bg-emerald-50 text-emerald-800 border-emerald-200', dot: 'bg-emerald-500' },
+  { tag: 'bg-sky-50 text-sky-800 border-sky-200', dot: 'bg-sky-500' },
+  { tag: 'bg-fuchsia-50 text-fuchsia-800 border-fuchsia-200', dot: 'bg-fuchsia-500' },
+  { tag: 'bg-indigo-50 text-indigo-800 border-indigo-200', dot: 'bg-indigo-500' },
+]
+
+function customPaletteFor(label: string) {
+  let hash = 0
+  for (let i = 0; i < label.length; i++) hash = (hash * 31 + label.charCodeAt(i)) >>> 0
+  return CUSTOM_UNIT_PALETTE[hash % CUSTOM_UNIT_PALETTE.length]
+}
+
+let sectionLabelOverrides: Record<string, string> = {}
+
+/** Sync live display-name overrides for built-in sections from DB. */
+export function setSectionLabelOverrides(overrides?: Record<string, string>) {
+  sectionLabelOverrides = overrides ? { ...overrides } : {}
+}
+
 export function unitInfo(id: UnitId): UnitInfo {
-  return UNITS.find((u) => u.id === id)!
+  const found = UNITS.find((u) => u.id === id)
+  if (found) {
+    const ov = sectionLabelOverrides[id]?.trim()
+    if (!ov) return found
+    return { ...found, short: ov, name: `${ov} Unit` }
+  }
+  const label = customSectionLabel(id) || id
+  const pal = customPaletteFor(label.toLowerCase())
+  return { id, name: `${label} Unit`, short: label, tag: pal.tag, dot: pal.dot }
+}
+
+/** Collect every custom section id stored locally or referenced inside loaded Supabase records. */
+export function collectCustomSectionIds(db?: Pick<DB, 'customSections' | 'people' | 'styles' | 'productions'>): UnitId[] {
+  const seen = new Map<string, UnitId>()
+  const add = (id: string | undefined) => {
+    if (!id || !isCustomSection(id)) return
+    const label = customSectionLabel(id)
+    if (!label) return
+    const key = label.toLowerCase()
+    if (!seen.has(key)) seen.set(key, `${CUSTOM_SECTION_PREFIX}${label}` as UnitId)
+  }
+  if (db) {
+    for (const s of db.customSections ?? []) add(s)
+    for (const p of db.people ?? []) for (const s of p.sections ?? []) add(s)
+    for (const st of db.styles ?? []) for (const s of st.applicableUnits ?? []) add(s)
+    for (const pr of db.productions ?? []) {
+      for (const iss of pr.issues ?? []) add(iss.section)
+      for (const st of pr.steps ?? []) add(st.unit)
+      for (const ce of pr.cuttingEntries ?? []) {
+        for (const s of ce.applicableUnits ?? []) add(s)
+        for (const da of ce.departmentAssignments ?? []) add(da.unit)
+        for (const rt of ce.conditionalRoutes ?? []) {
+          add(rt.toUnit)
+          for (const su of rt.skippedUnits ?? []) add(su)
+        }
+      }
+    }
+  }
+  return [...seen.values()]
+}
+
+/** All sections in owner display order: built-in Cutting → … → custom sections → Dispatching. */
+export function allSectionOrder(db?: Pick<DB, 'customSections' | 'hiddenSections' | 'people' | 'styles' | 'productions'>): UnitId[] {
+  const hidden = new Set<string>(db?.hiddenSections ?? [])
+  const customs = collectCustomSectionIds(db)
+  const beforeDispatch = SECTION_ORDER.filter((s) => s !== 'dispatch' && !hidden.has(s))
+  const dispatchPart: UnitId[] = hidden.has('dispatch') ? [] : ['dispatch']
+  return [...beforeDispatch, ...customs, ...dispatchPart]
+}
+
+export function allNextSections(db?: Pick<DB, 'customSections' | 'hiddenSections' | 'people' | 'styles' | 'productions'>): UnitId[] {
+  return allSectionOrder(db).filter((s) => s !== 'cutting')
+}
+
+export function allUnits(db?: Pick<DB, 'customSections' | 'hiddenSections' | 'people' | 'styles' | 'productions'>): UnitInfo[] {
+  return allSectionOrder(db).map((id) => unitInfo(id))
+}
+
+export function sectionSortIndex(order: UnitId[], id: UnitId | undefined): number {
+  if (!id) return order.length
+  const i = order.indexOf(id)
+  return i === -1 ? order.length : i
 }
 
 export interface ProductionTypeInfo {

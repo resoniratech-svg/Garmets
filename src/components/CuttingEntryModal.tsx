@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { emptyCharges, emptyProcessCharges, productionTypeInfo, resolveColourSwatchHex, UNITS } from '../data/constants'
+import { allUnits, emptyCharges, emptyProcessCharges, productionTypeInfo, resolveColourSwatchHex } from '../data/constants'
 import { ensureMasters } from '../data/mastersSeed'
 import {
   bomPerPiece,
@@ -76,7 +76,8 @@ export function CuttingEntryModal({
   const [colourLayAvgs, setColourLayAvgs] = useState<Record<string, string>>({})
   const [assignedMaster, setAssignedMaster] = useState('')
   const [ownerInstructions, setOwnerInstructions] = useState('')
-  const [applicableUnits, setApplicableUnits] = useState<UnitId[]>(() => UNITS.map((u) => u.id))
+  const availableUnits = allUnits(db)
+  const [applicableUnits, setApplicableUnits] = useState<UnitId[]>(() => availableUnits.map((u) => u.id))
   const [error, setError] = useState('')
 
   const masters = ensureMasters(db.masters)
@@ -639,7 +640,7 @@ export function CuttingEntryModal({
             2e. Applicable Processes (untick to skip e.g. Printing)
           </span>
           <div className="flex flex-wrap gap-1.5">
-            {UNITS.map((unitObj) => {
+            {availableUnits.map((unitObj) => {
               const on = applicableUnits.includes(unitObj.id)
               const locked = unitObj.id === 'cutting' || unitObj.id === 'dispatch'
               return (
@@ -651,7 +652,7 @@ export function CuttingEntryModal({
                     setApplicableUnits((prev) =>
                       prev.includes(unitObj.id)
                         ? prev.filter((x) => x !== unitObj.id)
-                        : UNITS.filter((u2) => prev.includes(u2.id) || u2.id === unitObj.id).map((u2) => u2.id),
+                        : availableUnits.filter((u2) => prev.includes(u2.id) || u2.id === unitObj.id).map((u2) => u2.id),
                     )
                   }
                   className={cx(

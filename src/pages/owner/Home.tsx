@@ -4,7 +4,7 @@ import { JobWorkerTag } from '../../components/Controls'
 import { CheckModal, SendModal } from '../../components/OwnerModals'
 import { ProductionTypeTag } from '../../components/shared'
 import { Button, Card, EmptyState, PageTitle, Segmented, UnitTag } from '../../components/ui'
-import { productionTypeInfo, UNITS, unitInfo } from '../../data/constants'
+import { allUnits, productionTypeInfo, unitInfo } from '../../data/constants'
 import {
   currentIssueNo,
   currentStep,
@@ -102,7 +102,8 @@ export default function Home() {
           (u === 'cutting' && cuttingsOf(p).some((c) => ['sent', 'received', 'sentBack'].includes(c.status)))
         : p.current === u,
     ).length
-  const visibleUnits = typeFilter === 'all' ? UNITS : UNITS.filter((u) => productionTypeInfo(typeFilter).defaultUnits.includes(u.id) || atUnit(u.id) > 0)
+  const unitList = allUnits(db)
+  const visibleUnits = typeFilter === 'all' ? unitList : unitList.filter((u) => productionTypeInfo(typeFilter).defaultUnits.includes(u.id) || atUnit(u.id) > 0)
 
   return (
     <>

@@ -1,8 +1,9 @@
 // New format changes: people, productions as fabric pools, cuttings C1…Cn, issues to persons.
 // Each function takes a working copy of the database and changes it (see api.ts).
-import { emptyCharges } from './constants'
+import { allSectionOrder, customSectionLabel, emptyCharges, isCustomSection, makeCustomSectionId, SECTION_ORDER, unitInfo } from './constants'
 import { normalizeBom, normalizeCharges, uid } from './api'
 import {
+  allocatedColoursOf,
   canCloseNewFormat,
   canSend,
   cuttingFormError,
@@ -96,6 +97,109 @@ function issue(p: Production, id: string): Issue {
 
 export type PersonInput = Omit<Person, 'id'>
 
+export function addCustomSection(db: DB, rawLabel: string): { id: SectionId; created: boolean } {
+  const label = rawLabel.trim().replace(/\s+/g, ' ')
+  if (!label) throw new Error('Enter a section name')
+  const lower = label.toLowerCase()
+  const existing = allSectionOrder(db).find(
+    (id) => unitInfo(id).short.toLowerCase() === lower || customSectionLabel(id).toLowerCase() === lower,
+  )
+  if (existing) return { id: existing, created: false }
+  const hiddenMatch = (db.hiddenSections ?? []).find((id) => unitInfo(id).short.toLowerCase() === lower)
+  if (hiddenMatch) {
+    db.hiddenSections = (db.hiddenSections ?? []).filter((x) => x !== hiddenMatch)
+    return { id: hiddenMatch, created: true }
+  }
+  const builtInMatch = SECTION_ORDER.find((id) => unitInfo(id).short.toLowerCase() === lower)
+  if (builtInMatch) return { id: builtInMatch, created: false }
+  const id = makeCustomSectionId(label)
+  db.customSections ??= []
+  if (!db.customSections.includes(id)) db.customSections.push(id)
+  return { id, created: true }
+}
+
+export function renameCustomSection(db: DB, oldId: SectionId, rawNewLabel: string): SectionId {
+  const label = rawNewLabel.trim().replace(/\s+/g, ' ')
+  if (!label) throw new Error('Enter a section name')
+  const lower = label.toLowerCase()
+
+  if (!isCustomSection(oldId)) {
+    const clash = allSectionOrder(db).find(
+      (x) => x !== oldId && (unitInfo(x).short.toLowerCase() === lower || customSectionLabel(x).toLowerCase() === lower),
+    )
+    if (clash) throw new Error(`Section "${label}" already exists`)
+    db.sectionLabels ??= {}
+    db.sectionLabels[oldId] = label
+    return oldId
+  }
+
+  const newId = makeCustomSectionId(label)
+  if (newId === oldId) return oldId
+  const clash = allSectionOrder(db).find(
+    (x) => x !== oldId && (unitInfo(x).short.toLowerCase() === lower || customSectionLabel(x).toLowerCase() === lower),
+  )
+  if (clash) throw new Error(`Section "${label}" already exists`)
+
+  const replaceInList = (list: SectionId[] | undefined) => {
+    if (!list) return list
+    const mapped = list.map((x) => (x === oldId ? newId : x))
+    return [...new Set(mapped)]
+  }
+
+  db.customSections = replaceInList(db.customSections) ?? [newId]
+  if (!db.customSections.includes(newId)) db.customSections.push(newId)
+
+  for (const p of db.people ?? []) {
+    p.sections = replaceInList(p.sections) ?? []
+  }
+  for (const st of db.styles ?? []) {
+    if (st.applicableUnits) st.applicableUnits = replaceInList(st.applicableUnits)
+  }
+  for (const pr of db.productions ?? []) {
+    for (const iss of pr.issues ?? []) {
+      if (iss.section === oldId) iss.section = newId
+    }
+    for (const step of pr.steps ?? []) {
+      if (step.unit === oldId) step.unit = newId
+    }
+    for (const ce of pr.cuttingEntries ?? []) {
+      if (ce.applicableUnits) ce.applicableUnits = replaceInList(ce.applicableUnits)
+      for (const da of ce.departmentAssignments ?? []) {
+        if (da.unit === oldId) da.unit = newId
+      }
+      for (const rt of ce.conditionalRoutes ?? []) {
+        if (rt.toUnit === oldId) rt.toUnit = newId
+        if (rt.skippedUnits) rt.skippedUnits = replaceInList(rt.skippedUnits) ?? []
+      }
+    }
+  }
+  return newId
+}
+
+export function deleteCustomSection(db: DB, id: SectionId): void {
+  const usedBy = (db.people ?? []).filter((p) => p.sections.includes(id)).map((p) => p.name)
+  if (usedBy.length) {
+    throw new Error(`${unitInfo(id).short} is assigned to ${usedBy.join(', ')}. Untick it from People first.`)
+  }
+  const usedByProd = db.productions.some(
+    (p) =>
+      p.issues?.some((i) => i.section === id) ||
+      p.steps?.some((s) => s.unit === id) ||
+      p.cuttingEntries?.some((ce) => ce.applicableUnits?.includes(id)),
+  )
+  if (usedByProd) throw new Error(`${unitInfo(id).short} is used on a production and cannot be removed.`)
+
+  if (isCustomSection(id)) {
+    db.customSections = (db.customSections ?? []).filter((x) => x !== id)
+    return
+  }
+  if (id === 'cutting' || id === 'dispatch') {
+    throw new Error(`${unitInfo(id).short} is required by the production workflow and cannot be deleted.`)
+  }
+  db.hiddenSections ??= []
+  if (!db.hiddenSections.includes(id)) db.hiddenSections.push(id)
+}
+
 export function savePerson(db: DB, input: PersonInput, id?: string): Person {
   db.people ??= []
   const name = input.name.trim()
@@ -175,16 +279,17 @@ function cleanGroups(groups: CutSizeGroup[] | undefined, grid: SizeCell[]): CutS
   return out.length ? out : undefined
 }
 
-function buildCutting(input: CuttingInput, no: number, existing?: Cutting): Cutting {
+function buildCutting(input: CuttingInput, no: number, existing?: Cutting, fallbackColour?: string): Cutting {
   const grid = cleanGrid(input.sizeGrid)
   const groups = cleanGroups(input.sizeGroups, grid)
+  const colour = input.colour.trim() || (fallbackColour ?? '').trim()
   const base: Cutting = {
     id: existing?.id ?? uid(),
     no,
     ...(input.isEndBits || existing?.isEndBits ? { isEndBits: true } : {}),
-    colour: input.colour.trim(),
+    colour,
     styleId: input.styleId,
-    styleSnapshot: { ...input.styleSnapshot, ...(input.colour.trim() ? { colour: input.colour.trim() } : {}) },
+    styleSnapshot: { ...input.styleSnapshot, ...(colour ? { colour } : {}) },
     sizeGrid: grid,
     ...(groups ? { sizeGroups: groups } : {}),
     layMarkingAvg: r3(Math.max(0, Number(input.layMarkingAvg) || 0)),
@@ -220,8 +325,9 @@ export function createProductionV2(db: DB, input: ProductionV2Input): Production
     return { inward, piece, qty: Math.min(q, avail), rate: fab.price || piece.rate }
   })
   if (fabrics.size > 1) throw new Error('Use one fabric only')
-  const cuttings = input.cuttings.map((c, i) => buildCutting(c, i + 1))
   const takes = resolved.map((x) => ({ pieceId: x.piece.id, inwardId: x.inward.id, qty: x.qty, rate: x.rate }))
+  const allocColour = allocatedColoursOf(db, { takes }).join(', ')
+  const cuttings = input.cuttings.map((c, i) => buildCutting(c, i + 1, undefined, allocColour))
   const first = cuttings[0]
   const p: Production = {
     id,
@@ -260,7 +366,7 @@ export function createProductionV2(db: DB, input: ProductionV2Input): Production
 export function addCutting(db: DB, productionId: string, input: CuttingInput): Cutting {
   const p = prod(db, productionId)
   const no = Math.max(0, ...p.cuttings!.map((c) => c.no)) + 1
-  const c = buildCutting(input, no)
+  const c = buildCutting(input, no, undefined, allocatedColoursOf(db, p).join(', '))
   p.cuttings!.push(c)
   if (p.cuttings!.length === 1) p.style = c.styleSnapshot
   return c
@@ -270,7 +376,7 @@ export function updateCutting(db: DB, productionId: string, cuttingId: string, i
   const p = prod(db, productionId)
   const ex = cut(p, cuttingId)
   if (!['notSent', 'sent'].includes(ex.status)) throw new Error(`${cuttingShort(ex)} was already received by the cutting master`)
-  const c = buildCutting(input, ex.no, ex)
+  const c = buildCutting(input, ex.no, ex, allocatedColoursOf(db, p).join(', '))
   Object.assign(ex, c)
   if (p.cuttings![0]?.id === ex.id) p.style = ex.styleSnapshot
   return ex
@@ -290,7 +396,6 @@ export function sendCuttingToMaster(db: DB, productionId: string, cuttingId: str
   if (!c.personId) throw new Error(`Choose the cutting person for ${cuttingShort(c)}`)
   const person = db.people?.find((x) => x.id === c.personId)
   if (person && !person.sections.includes('cutting')) throw new Error(`${person.name} does not work in Cutting`)
-  if (!c.colour) throw new Error(`Enter the colour of ${cuttingShort(c)}`)
   if (!c.styleSnapshot.styleName.trim() && !c.styleSnapshot.styleId.trim()) throw new Error(`Choose the style of ${cuttingShort(c)}`)
   if (!(piecesPerLay(c.sizeGrid) > 0)) throw new Error(`Fill the lay marking sizes of ${cuttingShort(c)}`)
   if (!(c.layMarkingAvg > 0)) throw new Error(`Enter the Lay Marking AVG of ${cuttingShort(c)}`)

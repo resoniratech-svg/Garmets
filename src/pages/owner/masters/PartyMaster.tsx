@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Link, useSearchParams } from 'react-router'
 import { BackLink } from '../../../components/shared'
 import {
   Badge,
@@ -16,7 +17,9 @@ import {
   useRun,
 } from '../../../components/ui'
 import { withUsed } from '../../../data/derived'
+import { fmtDate, num } from '../../../data/format'
 import { ensureMasters, JOB_WORK_TYPES, SUPPLIER_CATEGORIES } from '../../../data/mastersSeed'
+import { supplierPurchaseStats, supplierTransportsList } from '../../../data/purchaseStats'
 import { useData } from '../../../data/store'
 import type { CustomerMaster, JobUnitMaster, SupplierMaster } from '../../../data/types'
 
@@ -24,8 +27,12 @@ type PartyTab = 'suppliers' | 'customers' | 'jobUnits'
 
 export default function PartyMaster() {
   const { db } = useData()
+  const [params] = useSearchParams()
   const m = ensureMasters(db.masters)
-  const [tab, setTab] = useState<PartyTab>('suppliers')
+  const initialTab = (params.get('tab') as PartyTab | null) ?? 'suppliers'
+  const [tab, setTab] = useState<PartyTab>(
+    initialTab === 'customers' || initialTab === 'jobUnits' ? initialTab : 'suppliers',
+  )
 
   return (
     <>
@@ -64,15 +71,19 @@ const EMPTY_SUPPLIER: Omit<SupplierMaster, 'id'> = {
   pinNo: '',
   state: '',
   gstNo: '',
+  gstStateCode: '',
   transportName: '',
   crossingTransport: '',
+  transports: [],
 }
 
 function SuppliersSection() {
   const { db, saveSupplier, deleteSupplier } = useData()
   const run = useRun()
   const m = ensureMasters(db.masters)
-  const [q, setQ] = useState('')
+  const [params] = useSearchParams()
+  const [q, setQ] = useState(params.get('q') ?? '')
+  const [extraTr, setExtraTr] = useState('')
   const [editing, setEditing] = useState<SupplierMaster | 'new' | null>(null)
   const [form, setForm] = useState(EMPTY_SUPPLIER)
 
@@ -99,9 +110,11 @@ function SuppliersSection() {
 
   const openNew = () => {
     setForm(EMPTY_SUPPLIER)
+    setExtraTr('')
     setEditing('new')
   }
   const openEdit = (s: SupplierMaster) => {
+    const linked = supplierTransportsList(s, db.inwards, s.name)
     setForm({
       name: s.name,
       mobile: s.mobile,
@@ -111,9 +124,12 @@ function SuppliersSection() {
       pinNo: s.pinNo,
       state: s.state,
       gstNo: s.gstNo,
+      gstStateCode: s.gstStateCode ?? '',
       transportName: s.transportName,
       crossingTransport: s.crossingTransport,
+      transports: linked,
     })
+    setExtraTr('')
     setEditing(s)
   }
   const submit = () => {
@@ -151,8 +167,55 @@ function SuppliersSection() {
             { label: 'Category', cell: (r) => (r.category ? <Badge tone="indigo">{r.category}</Badge> : '—') },
             { label: 'Mobile', cell: (r) => r.mobile || '—' },
             { label: 'City / State', cell: (r) => [r.city, r.state].filter(Boolean).join(', ') || '—' },
-            { label: 'GST No', cell: (r) => r.gstNo || '—' },
-            { label: 'Transport', cell: (r) => r.transportName || '—' },
+            {
+              label: 'GST No',
+              cell: (r) =>
+                r.gstNo || r.gstStateCode ? (
+                  <div className="text-xs">
+                    <div>{r.gstNo || '—'}</div>
+                    {r.gstStateCode && <div className="text-slate-500">State Code: {r.gstStateCode}</div>}
+                  </div>
+                ) : (
+                  '—'
+                ),
+            },
+            {
+              label: 'Transport',
+              cell: (r) => {
+                const list = supplierTransportsList(r, db.inwards, r.name)
+                if (!list.length) return '—'
+                return (
+                  <div className="flex flex-wrap gap-1">
+                    {list.map((t) => (
+                      <Badge key={t} tone="grey">
+                        {t}
+                      </Badge>
+                    ))}
+                  </div>
+                )
+              },
+            },
+            {
+              label: 'Purchases',
+              cell: (r) => {
+                const st = supplierPurchaseStats(db.inwards, r.name)
+                if (!st.bills) return <span className="text-slate-400">0 bills</span>
+                return (
+                  <div onClick={(e) => e.stopPropagation()} className="text-xs">
+                    <Link
+                      to={`/masters/purchase?tab=history&q=${encodeURIComponent(r.name)}`}
+                      className="font-semibold text-indigo-700 hover:underline"
+                    >
+                      {st.bills} {st.bills === 1 ? 'bill' : 'bills'}
+                    </Link>
+                    <div className="text-slate-500">
+                      {[st.kgTotal > 0 ? `${num(st.kgTotal)} kg` : '', st.mTotal > 0 ? `${num(st.mTotal)} m` : ''].filter(Boolean).join(' + ')}
+                      {st.lastDate ? ` · ${fmtDate(st.lastDate)}` : ''}
+                    </div>
+                  </div>
+                )
+              },
+            },
             {
               label: 'Actions',
               className: 'w-36 text-right',
@@ -255,9 +318,29 @@ function SuppliersSection() {
             <Input value={form.state} onChange={(e) => setForm((p) => ({ ...p, state: e.target.value }))} />
           </Field>
           <Field label="GST No">
-            <Input value={form.gstNo} onChange={(e) => setForm((p) => ({ ...p, gstNo: e.target.value }))} />
+            <Input
+              value={form.gstNo}
+              onChange={(e) => {
+                const v = e.target.value
+                const codeMatch = v.trim().match(/^(\d{2})/)
+                setForm((p) => ({
+                  ...p,
+                  gstNo: v,
+                  gstStateCode: !p.gstStateCode?.trim() && codeMatch ? codeMatch[1] : p.gstStateCode,
+                }))
+              }}
+            />
           </Field>
-          <Field label="Transport Name">
+          <Field label="GST State Code">
+            <Input
+              value={form.gstStateCode ?? ''}
+              onChange={(e) => setForm((p) => ({ ...p, gstStateCode: e.target.value }))}
+              placeholder="e.g. 33 / 24 / 36"
+              inputMode="numeric"
+              maxLength={2}
+            />
+          </Field>
+          <Field label="Transport Name (Primary)">
             <Combo
               value={form.transportName}
               options={transportOpts}
@@ -270,6 +353,66 @@ function SuppliersSection() {
               options={transportOpts}
               onValue={(v) => setForm((p) => ({ ...p, crossingTransport: v }))}
             />
+          </Field>
+          <Field label="All Linked Transports (for this supplier)" className="sm:col-span-2">
+            <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/50 p-2.5">
+              {(form.transports ?? []).length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {(form.transports ?? []).map((t) => (
+                    <span
+                      key={t}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-xs font-semibold text-indigo-800"
+                    >
+                      <span>{t}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((p) => ({
+                            ...p,
+                            transports: (p.transports ?? []).filter((x) => x !== t),
+                            transportName: p.transportName === t ? '' : p.transportName,
+                          }))
+                        }
+                        className="text-slate-400 hover:text-red-600"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="flex gap-2">
+                <div className="min-w-0 flex-1">
+                  <Combo
+                    value={extraTr}
+                    options={transportOpts}
+                    onValue={setExtraTr}
+                    placeholder="Add another transport for this supplier…"
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="shrink-0"
+                  onClick={() => {
+                    const clean = extraTr.trim()
+                    if (!clean) return
+                    setForm((p) => {
+                      const cur = p.transports ?? []
+                      if (cur.some((x) => x.toLowerCase() === clean.toLowerCase())) return p
+                      return {
+                        ...p,
+                        transports: [...cur, clean],
+                        transportName: p.transportName.trim() ? p.transportName : clean,
+                      }
+                    })
+                    setExtraTr('')
+                  }}
+                >
+                  + Add
+                </Button>
+              </div>
+            </div>
           </Field>
         </div>
       </Modal>
@@ -294,7 +437,8 @@ function CustomersSection() {
   const { db, saveCustomer, deleteCustomer } = useData()
   const run = useRun()
   const m = ensureMasters(db.masters)
-  const [q, setQ] = useState('')
+  const [params] = useSearchParams()
+  const [q, setQ] = useState(params.get('q') ?? '')
   const [editing, setEditing] = useState<CustomerMaster | 'new' | null>(null)
   const [form, setForm] = useState(EMPTY_CUSTOMER)
 
@@ -496,9 +640,34 @@ function JobUnitsSection() {
   const { db, saveJobUnit, deleteJobUnit } = useData()
   const run = useRun()
   const m = ensureMasters(db.masters)
-  const [q, setQ] = useState('')
+  const [params] = useSearchParams()
+  const [q, setQ] = useState(params.get('q') ?? '')
   const [editing, setEditing] = useState<JobUnitMaster | 'new' | null>(null)
   const [form, setForm] = useState(EMPTY_JOB_UNIT)
+  const [newWorkType, setNewWorkType] = useState('')
+
+  const allWorkTypes = useMemo(
+    () =>
+      withUsed(
+        JOB_WORK_TYPES,
+        [...m.jobUnits.flatMap((j) => j.workTypes), ...form.workTypes],
+      ),
+    [m.jobUnits, form.workTypes],
+  )
+
+  const addManualWorkType = () => {
+    const label = newWorkType.trim().replace(/\s+/g, ' ')
+    if (!label) return
+    const existingMatch = allWorkTypes.find((wt) => wt.toLowerCase() === label.toLowerCase())
+    const val = existingMatch ?? label
+    setForm((p) => ({
+      ...p,
+      workTypes: p.workTypes.some((x) => x.toLowerCase() === val.toLowerCase())
+        ? p.workTypes
+        : [...p.workTypes, val],
+    }))
+    setNewWorkType('')
+  }
 
   const rows = m.jobUnits.filter((j) => {
     if (!q.trim()) return true
@@ -676,10 +845,10 @@ function JobUnitsSection() {
             <Input value={form.gstNo} onChange={(e) => setForm((p) => ({ ...p, gstNo: e.target.value }))} />
           </Field>
           <Field label="Job Work Types" className="sm:col-span-2">
-            <Card className="!p-3">
+            <Card className="!p-3 space-y-2.5">
               <div className="flex flex-wrap gap-2">
-                {JOB_WORK_TYPES.map((wt) => {
-                  const active = form.workTypes.includes(wt)
+                {allWorkTypes.map((wt) => {
+                  const active = form.workTypes.some((x) => x.toLowerCase() === wt.toLowerCase())
                   return (
                     <button
                       key={wt}
@@ -697,6 +866,28 @@ function JobUnitsSection() {
                     </button>
                   )
                 })}
+              </div>
+              <div className="flex flex-col gap-2 border-t border-slate-100 pt-2.5 sm:flex-row sm:items-center">
+                <Input
+                  className="flex-1"
+                  value={newWorkType}
+                  onChange={(e) => setNewWorkType(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      addManualWorkType()
+                    }
+                  }}
+                  placeholder="Add new job work type (e.g. Khaja Button, Steam Iron, Checking)"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="shrink-0"
+                  onClick={addManualWorkType}
+                >
+                  + Add Type
+                </Button>
               </div>
             </Card>
           </Field>

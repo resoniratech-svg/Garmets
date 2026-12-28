@@ -1,7 +1,7 @@
 // All changes to the data go through these functions. Each one takes a working
 // copy of the database and changes it. To move to a real backend, replace these
 // with API calls that do the same thing on the server.
-import { CHARGE_KEYS, chargeKeyUnit, chargeLabel, emptyCharges, UNIT_IDS, unitChargeKey, unitInfo } from './constants'
+import { allSectionOrder, CHARGE_KEYS, chargeKeyUnit, chargeLabel, emptyCharges, unitChargeKey, unitInfo } from './constants'
 import {
   canReturnBalance,
   cuttingEntriesOf,
@@ -62,6 +62,9 @@ import type {
   Production,
   ProductionTake,
   ProductionType,
+  PurchaseOrder,
+  PurchaseOrderItem,
+  PurchaseOrderStatus,
   RawMaterialItem,
   SizeGroup,
   SlipSettings,
@@ -83,6 +86,15 @@ export const newStep = (unit: UnitId): Step => ({ unit, status: 'not_started', s
 
 export const nextInwardNo = (db: DB) => `KNR${db.nextInward}/${finYear(todayISO())}`
 export const nextProductionNo = (db: DB) => `P-${String(db.nextProduction).padStart(4, '0')}`
+export const nextPoNo = (db: DB) => {
+  const m = getMasters(db)
+  const existingMax = (m.purchaseOrders ?? []).reduce((max, po) => {
+    const numMatch = po.poNo.match(/(\d+)$/)
+    return numMatch ? Math.max(max, parseInt(numMatch[1], 10)) : max
+  }, 0)
+  const n = Math.max(db.nextPo ?? 1, existingMax + 1)
+  return `PO-${String(n).padStart(4, '0')}`
+}
 
 function getProduction(db: DB, id: string): Production {
   const p = db.productions.find((x) => x.id === id)
@@ -97,6 +109,8 @@ export interface InwardInput {
   supplier: string
   supplierLocation: string
   transport: string
+  transportFreight?: number
+  transportFreightPaid?: boolean
   lrNo: string
   lot?: number
   billNo: string
@@ -157,6 +171,8 @@ export function addInward(db: DB, input: InwardInput): Inward {
     supplier: input.supplier.trim(),
     supplierLocation: input.supplierLocation.trim() || undefined,
     transport: input.transport.trim() || undefined,
+    ...(input.transportFreight != null && input.transportFreight > 0 ? { transportFreight: round2(input.transportFreight) } : {}),
+    ...(input.transportFreightPaid !== undefined ? { transportFreightPaid: input.transportFreightPaid } : {}),
     lrNo: input.lrNo.trim() || undefined,
     lot: input.lot && input.lot > 0 ? Math.round(input.lot) : undefined,
     billNo: input.billNo.trim(),
@@ -248,6 +264,8 @@ export function updateInward(db: DB, id: string, input: InwardInput): Inward {
     supplier: input.supplier.trim(),
     supplierLocation: input.supplierLocation.trim() || undefined,
     transport: input.transport.trim() || undefined,
+    ...(input.transportFreight != null && input.transportFreight > 0 ? { transportFreight: round2(input.transportFreight) } : {}),
+    ...(input.transportFreightPaid !== undefined ? { transportFreightPaid: input.transportFreightPaid } : {}),
     lrNo: input.lrNo.trim() || undefined,
     lot: input.lot && input.lot > 0 ? Math.round(input.lot) : undefined,
     billNo: input.billNo.trim(),
@@ -496,7 +514,7 @@ export function createProduction(db: DB, input: ProductionInput): Production {
 
   const n = String(db.nextProduction).padStart(4, '0')
   const customNo = input.no?.trim()
-  const units = UNIT_IDS.filter((u) => u === 'dispatch' || input.units.includes(u))
+  const units = allSectionOrder(db).filter((u) => u === 'dispatch' || input.units.includes(u))
   const first = entries[0]
   const allTakes = entries.flatMap((e) => e.takes)
   const p: Production = {
@@ -905,7 +923,7 @@ export function setStages(db: DB, productionId: string, units: UnitId[]): Produc
   const p = getProduction(db, productionId)
   if (p.closedAt) throw new Error(`${p.no} is closed`)
   const keep = (u: UnitId) => u === 'dispatch' || units.includes(u) || stepOf(p, u)?.status !== 'not_started'
-  p.steps = UNIT_IDS.filter((u) => (stepOf(p, u) ? keep(u) : units.includes(u))).map((u) => stepOf(p, u) ?? newStep(u))
+  p.steps = allSectionOrder(db).filter((u) => (stepOf(p, u) ? keep(u) : units.includes(u))).map((u) => stepOf(p, u) ?? newStep(u))
   return p
 }
 
@@ -1401,6 +1419,18 @@ export function saveSupplier(db: DB, input: Omit<SupplierMaster, 'id'>, id?: str
   const name = input.name.trim()
   if (!name) throw new Error('Enter supplier name')
   const m = getMasters(db)
+  const transportName = input.transportName.trim()
+  const extraTransports: string[] = []
+  const seenTr = new Set<string>()
+  for (const t of [transportName, ...(input.transports ?? [])]) {
+    const cleanT = t.trim()
+    if (!cleanT) continue
+    const k = cleanT.toLowerCase()
+    if (!seenTr.has(k)) {
+      seenTr.add(k)
+      extraTransports.push(cleanT)
+    }
+  }
   const clean: Omit<SupplierMaster, 'id'> = {
     name,
     mobile: input.mobile.trim(),
@@ -1410,13 +1440,29 @@ export function saveSupplier(db: DB, input: Omit<SupplierMaster, 'id'>, id?: str
     pinNo: input.pinNo.trim(),
     state: input.state.trim(),
     gstNo: input.gstNo.trim().toUpperCase(),
-    transportName: input.transportName.trim(),
+    ...(input.gstStateCode?.trim() ? { gstStateCode: input.gstStateCode.trim() } : {}),
+    transportName,
     crossingTransport: input.crossingTransport.trim(),
+    ...(extraTransports.length ? { transports: extraTransports } : {}),
   }
   if (id) {
     const existing = m.suppliers.find((s) => s.id === id)
     if (!existing) throw new Error('Supplier not found')
+    const oldLower = existing.name.trim().toLowerCase()
     Object.assign(existing, clean)
+    if (!extraTransports.length) delete existing.transports
+    if (!input.gstStateCode?.trim()) delete existing.gstStateCode
+    if (oldLower && oldLower !== name.toLowerCase()) {
+      for (const inw of db.inwards) {
+        if (inw.supplier.trim().toLowerCase() === oldLower) inw.supplier = name
+      }
+      for (const fab of m.fabrics) {
+        if (fab.supplierName.trim().toLowerCase() === oldLower) fab.supplierName = name
+      }
+      for (const po of m.purchaseOrders ?? []) {
+        if (po.supplierName.trim().toLowerCase() === oldLower) po.supplierName = name
+      }
+    }
     return existing
   }
   const row: SupplierMaster = { id: uid(), ...clean }
@@ -1424,8 +1470,38 @@ export function saveSupplier(db: DB, input: Omit<SupplierMaster, 'id'>, id?: str
   return row
 }
 
+/** Attach a transport name to an existing supplier so it shows in that supplier's transport dropdown. */
+export function linkTransportToSupplier(db: DB, supplierName: string, transportName: string) {
+  const sKey = supplierName.trim().toLowerCase()
+  const tName = transportName.trim()
+  if (!sKey || !tName) return
+  const m = getMasters(db)
+  const sup = m.suppliers.find((s) => s.name.trim().toLowerCase() === sKey)
+  if (!sup) return
+  const tKey = tName.toLowerCase()
+  const list = sup.transports ? [...sup.transports] : sup.transportName.trim() ? [sup.transportName.trim()] : []
+  if (!list.some((x) => x.trim().toLowerCase() === tKey)) {
+    list.push(tName)
+  }
+  sup.transports = list
+  if (!sup.transportName.trim()) sup.transportName = tName
+}
+
 export function deleteSupplier(db: DB, id: string) {
   const m = getMasters(db)
+  const target = m.suppliers.find((s) => s.id === id)
+  if (!target) return
+  const key = target.name.trim().toLowerCase()
+  const usedInwards = db.inwards.filter((i) => i.kind !== 'balanceReturn' && i.supplier.trim().toLowerCase() === key)
+  if (usedInwards.length) {
+    const sample = usedInwards.slice(0, 3).map((i) => i.no).join(', ')
+    throw new Error(`Cannot delete "${target.name}" — used in ${usedInwards.length} inward bill${usedInwards.length === 1 ? '' : 's'} (${sample}).`)
+  }
+  const usedPos = (m.purchaseOrders ?? []).filter((po) => po.supplierName.trim().toLowerCase() === key)
+  if (usedPos.length) {
+    const sample = usedPos.slice(0, 3).map((po) => po.poNo).join(', ')
+    throw new Error(`Cannot delete "${target.name}" — used in ${usedPos.length} purchase order${usedPos.length === 1 ? '' : 's'} (${sample}).`)
+  }
   m.suppliers = m.suppliers.filter((s) => s.id !== id)
 }
 
@@ -1499,6 +1575,7 @@ export function saveTransport(db: DB, input: Omit<TransportMaster, 'id'>, id?: s
     address: input.address.trim(),
     city: input.city.trim(),
     gstNo: input.gstNo.trim().toUpperCase(),
+    ...(input.gstStateCode?.trim() ? { gstStateCode: input.gstStateCode.trim() } : {}),
     transportType: input.transportType.trim(),
     contactPerson: input.contactPerson.trim(),
     mobile: input.mobile.trim(),
@@ -1511,7 +1588,21 @@ export function saveTransport(db: DB, input: Omit<TransportMaster, 'id'>, id?: s
   if (id) {
     const existing = m.transports.find((t) => t.id === id)
     if (!existing) throw new Error('Transport not found')
+    const oldLower = existing.name.trim().toLowerCase()
     Object.assign(existing, clean)
+    if (!input.gstStateCode?.trim()) delete existing.gstStateCode
+    if (oldLower && oldLower !== name.toLowerCase()) {
+      for (const inw of db.inwards) {
+        if ((inw.transport ?? '').trim().toLowerCase() === oldLower) inw.transport = name
+      }
+      for (const sup of m.suppliers) {
+        if (sup.transportName.trim().toLowerCase() === oldLower) sup.transportName = name
+        if (sup.crossingTransport.trim().toLowerCase() === oldLower) sup.crossingTransport = name
+      }
+      for (const po of m.purchaseOrders ?? []) {
+        if ((po.transportName ?? '').trim().toLowerCase() === oldLower) po.transportName = name
+      }
+    }
     return existing
   }
   const row: TransportMaster = { id: uid(), ...clean }
@@ -1521,6 +1612,19 @@ export function saveTransport(db: DB, input: Omit<TransportMaster, 'id'>, id?: s
 
 export function deleteTransport(db: DB, id: string) {
   const m = getMasters(db)
+  const target = m.transports.find((t) => t.id === id)
+  if (!target) return
+  const key = target.name.trim().toLowerCase()
+  const usedInwards = db.inwards.filter((i) => i.kind !== 'balanceReturn' && (i.transport ?? '').trim().toLowerCase() === key)
+  if (usedInwards.length) {
+    const sample = usedInwards.slice(0, 3).map((i) => i.no).join(', ')
+    throw new Error(`Cannot delete "${target.name}" — used in ${usedInwards.length} inward bill${usedInwards.length === 1 ? '' : 's'} (${sample}).`)
+  }
+  const usedPos = (m.purchaseOrders ?? []).filter((po) => (po.transportName ?? '').trim().toLowerCase() === key)
+  if (usedPos.length) {
+    const sample = usedPos.slice(0, 3).map((po) => po.poNo).join(', ')
+    throw new Error(`Cannot delete "${target.name}" — used in ${usedPos.length} purchase order${usedPos.length === 1 ? '' : 's'} (${sample}).`)
+  }
   m.transports = m.transports.filter((t) => t.id !== id)
 }
 
@@ -1545,8 +1649,22 @@ export function saveFabricMaster(db: DB, input: Omit<FabricMaster, 'id'>, id?: s
   if (id) {
     const existing = m.fabrics.find((f) => f.id === id)
     if (!existing) throw new Error('Fabric not found')
+    const oldLower = existing.name.trim().toLowerCase()
     Object.assign(existing, clean)
     if (!input.image) delete existing.image
+    if (oldLower && oldLower !== name.toLowerCase()) {
+      for (const inw of db.inwards) {
+        if ((inw.fabric ?? '').trim().toLowerCase() === oldLower) inw.fabric = name
+        for (const fab of inw.fabrics ?? []) {
+          if (fab.name.trim().toLowerCase() === oldLower) fab.name = name
+        }
+      }
+      for (const po of m.purchaseOrders ?? []) {
+        for (const item of po.items) {
+          if (item.fabricName.trim().toLowerCase() === oldLower) item.fabricName = name
+        }
+      }
+    }
     return existing
   }
   const row: FabricMaster = { id: uid(), ...clean }
@@ -1556,7 +1674,117 @@ export function saveFabricMaster(db: DB, input: Omit<FabricMaster, 'id'>, id?: s
 
 export function deleteFabricMaster(db: DB, id: string) {
   const m = getMasters(db)
+  const target = m.fabrics.find((f) => f.id === id)
+  if (!target) return
+  const key = target.name.trim().toLowerCase()
+  const usedInwards = db.inwards.filter(
+    (i) =>
+      i.kind !== 'balanceReturn' &&
+      ((i.fabric ?? '').trim().toLowerCase() === key || (i.fabrics ?? []).some((x) => x.name.trim().toLowerCase() === key)),
+  )
+  if (usedInwards.length) {
+    const sample = usedInwards.slice(0, 3).map((i) => i.no).join(', ')
+    throw new Error(`Cannot delete "${target.name}" — used in ${usedInwards.length} inward bill${usedInwards.length === 1 ? '' : 's'} (${sample}).`)
+  }
+  const usedPos = (m.purchaseOrders ?? []).filter((po) => po.items.some((x) => x.fabricName.trim().toLowerCase() === key))
+  if (usedPos.length) {
+    const sample = usedPos.slice(0, 3).map((po) => po.poNo).join(', ')
+    throw new Error(`Cannot delete "${target.name}" — used in ${usedPos.length} purchase order${usedPos.length === 1 ? '' : 's'} (${sample}).`)
+  }
   m.fabrics = m.fabrics.filter((f) => f.id !== id)
+}
+
+export interface PurchaseOrderInput {
+  poNo: string
+  poDate: string
+  expectedDate?: string
+  supplierId?: string
+  supplierName: string
+  supplierLocation?: string
+  gstStateCode?: string
+  transportId?: string
+  transportName?: string
+  status: PurchaseOrderStatus
+  notes?: string
+  linkedInwardId?: string
+  linkedInwardNo?: string
+  items: PurchaseOrderItem[]
+}
+
+export function savePurchaseOrder(db: DB, input: PurchaseOrderInput, id?: string): PurchaseOrder {
+  const supplierName = input.supplierName.trim()
+  if (!supplierName) throw new Error('Enter or select a supplier')
+  const poNo = input.poNo.trim() || nextPoNo(db)
+  if (!input.poDate.trim()) throw new Error('Select a PO date')
+  const items = input.items
+    .map((x) => ({
+      id: x.id || uid(),
+      ...(x.fabricMasterId ? { fabricMasterId: x.fabricMasterId } : {}),
+      fabricName: x.fabricName.trim(),
+      ...(x.colour?.trim() ? { colour: x.colour.trim() } : {}),
+      ...(x.gsm?.trim() ? { gsm: x.gsm.trim() } : {}),
+      ...(x.width?.trim() ? { width: x.width.trim() } : {}),
+      qty: round3(x.qty || 0),
+      unit: x.unit,
+      rate: round2(x.rate || 0),
+    }))
+    .filter((x) => x.fabricName && x.qty > 0)
+  if (!items.length) throw new Error('Add at least one fabric row with quantity > 0')
+
+  const m = getMasters(db)
+  m.purchaseOrders ??= []
+  const matchedSup = m.suppliers.find((s) => s.name.trim().toLowerCase() === supplierName.toLowerCase())
+  const matchedTr = input.transportName?.trim()
+    ? m.transports.find((t) => t.name.trim().toLowerCase() === input.transportName!.trim().toLowerCase())
+    : undefined
+
+  const clean: Omit<PurchaseOrder, 'id' | 'createdAt'> = {
+    poNo,
+    poDate: input.poDate,
+    ...(input.expectedDate?.trim() ? { expectedDate: input.expectedDate.trim() } : {}),
+    ...(input.supplierId || matchedSup?.id ? { supplierId: input.supplierId || matchedSup?.id } : {}),
+    supplierName,
+    ...(input.supplierLocation?.trim() ? { supplierLocation: input.supplierLocation.trim() } : {}),
+    ...(input.gstStateCode?.trim() ? { gstStateCode: input.gstStateCode.trim() } : {}),
+    ...(input.transportId || matchedTr?.id ? { transportId: input.transportId || matchedTr?.id } : {}),
+    ...(input.transportName?.trim() ? { transportName: input.transportName.trim() } : {}),
+    status: input.status,
+    ...(input.notes?.trim() ? { notes: input.notes.trim() } : {}),
+    ...(input.linkedInwardId ? { linkedInwardId: input.linkedInwardId } : {}),
+    ...(input.linkedInwardNo ? { linkedInwardNo: input.linkedInwardNo } : {}),
+    items: items.map((x) => {
+      const fab = m.fabrics.find((f) => f.name.trim().toLowerCase() === x.fabricName.toLowerCase())
+      return fab ? { ...x, fabricMasterId: fab.id } : x
+    }),
+  }
+
+  if (id) {
+    const existing = m.purchaseOrders.find((po) => po.id === id)
+    if (!existing) throw new Error('Purchase Order not found')
+    Object.keys(existing).forEach((k) => {
+      if (k !== 'id' && k !== 'createdAt') delete (existing as unknown as Record<string, unknown>)[k]
+    })
+    Object.assign(existing, clean)
+    return existing
+  }
+  const row: PurchaseOrder = { id: uid(), createdAt: nowStamp(), ...clean }
+  m.purchaseOrders.unshift(row)
+  db.nextPo = Math.max(db.nextPo ?? 1, 1) + 1
+  return row
+}
+
+export function deletePurchaseOrder(db: DB, id: string) {
+  const m = getMasters(db)
+  m.purchaseOrders = (m.purchaseOrders ?? []).filter((po) => po.id !== id)
+}
+
+export function markPurchaseOrderReceived(db: DB, poId: string, inwardId: string, inwardNo: string) {
+  const m = getMasters(db)
+  const po = (m.purchaseOrders ?? []).find((x) => x.id === poId)
+  if (!po) return
+  po.status = 'Received'
+  po.linkedInwardId = inwardId
+  po.linkedInwardNo = inwardNo
 }
 
 export function saveBomTemplate(db: DB, input: Omit<BomTemplate, 'id'>, id?: string): BomTemplate {

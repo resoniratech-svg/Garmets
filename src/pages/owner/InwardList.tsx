@@ -101,11 +101,12 @@ export default function InwardList() {
             { label: 'GR Date', cell: (i) => fmtDate(inwardDate(i)) },
             {
               label: 'Fabrics',
+              className: 'min-w-[180px]',
               cell: (i) => {
                 const u = inwardUnit(i)
                 const thumbs = inwardThumbs(i, colourImages)
                 return (
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
                     {thumbs.length > 0 && (
                       <div className="flex shrink-0 -space-x-1.5">
                         {thumbs.map((t) => (
@@ -123,7 +124,7 @@ export default function InwardList() {
                         ))}
                       </div>
                     )}
-                    <span>
+                    <span className="min-w-0 break-words">
                       {fabricNames(i)} ({u === 'kg' ? 'Kgs' : 'Meters'})
                     </span>
                   </div>

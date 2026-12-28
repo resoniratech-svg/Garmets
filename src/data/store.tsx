@@ -544,33 +544,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
     try {
       const remote = await loadDbFromSupabase()
       if (remote) {
-        remote.sectionLabels ??= ref.current.sectionLabels ?? {}
-        remote.hiddenSections ??= ref.current.hiddenSections ?? []
-        if (remote.masters && ref.current.masters?.purchaseOrders?.length && !remote.masters.purchaseOrders?.length) {
-          remote.masters.purchaseOrders = ref.current.masters.purchaseOrders
-        }
-        // Preserve locally stored multi-transport lists & GST state codes when remote schema lacks those columns
-        if (remote.masters?.suppliers && ref.current.masters?.suppliers) {
-          for (const rs of remote.masters.suppliers) {
-            const ls = ref.current.masters.suppliers.find((x) => x.id === rs.id)
-            if (ls?.transports?.length && !rs.transports?.length) rs.transports = ls.transports
-            if (ls?.gstStateCode && !rs.gstStateCode) rs.gstStateCode = ls.gstStateCode
-          }
-        }
-        if (remote.masters?.transports && ref.current.masters?.transports) {
-          for (const rt of remote.masters.transports) {
-            const lt = ref.current.masters.transports.find((x) => x.id === rt.id)
-            if (lt?.gstStateCode && !rt.gstStateCode) rt.gstStateCode = lt.gstStateCode
-          }
-        }
-        // Preserve locally stored transport freight fields when remote schema lacks those columns
-        for (const rInw of remote.inwards) {
-          const loc = ref.current.inwards.find((x) => x.id === rInw.id)
-          if (loc) {
-            if (rInw.transportFreight === undefined && loc.transportFreight !== undefined) rInw.transportFreight = loc.transportFreight
-            if (rInw.transportFreightPaid === undefined && loc.transportFreightPaid !== undefined) rInw.transportFreightPaid = loc.transportFreightPaid
-          }
-        }
         const upgraded = migrate(remote)
         ref.current = upgraded
         localStorage.setItem(DB_KEY, JSON.stringify(upgraded))

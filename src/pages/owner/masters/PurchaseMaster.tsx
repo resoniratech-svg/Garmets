@@ -310,22 +310,22 @@ export default function PurchaseMaster() {
         )
       ) : (
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-3.5">
               <div className="text-xs font-medium text-slate-500">Total Bills</div>
-              <div className="mt-0.5 text-lg font-bold tabular-nums text-slate-900">{filteredInwards.length}</div>
+              <div className="mt-0.5 text-base font-bold tabular-nums text-slate-900 xl:text-lg">{filteredInwards.length}</div>
             </div>
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
+            <div className="min-w-0 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
               <div className="text-xs font-medium text-emerald-700">Total KG Bought</div>
-              <div className="mt-0.5 text-lg font-bold tabular-nums text-emerald-800">{num3(historyTotals.kg)} kg</div>
+              <div className="mt-0.5 break-words text-base font-bold tabular-nums text-emerald-800 xl:text-lg">{num3(historyTotals.kg)} kg</div>
             </div>
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5">
+            <div className="min-w-0 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5">
               <div className="text-xs font-medium text-indigo-700">Total MTR Bought</div>
-              <div className="mt-0.5 text-lg font-bold tabular-nums text-indigo-800">{num3(historyTotals.m)} m</div>
+              <div className="mt-0.5 break-words text-base font-bold tabular-nums text-indigo-800 xl:text-lg">{num3(historyTotals.m)} m</div>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+            <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-3.5">
               <div className="text-xs font-medium text-slate-500">Total Value</div>
-              <div className="mt-0.5 text-lg font-bold tabular-nums text-slate-900">{money(historyTotals.val)}</div>
+              <div className="mt-0.5 break-words text-base font-bold tabular-nums text-slate-900 xl:text-lg">{money(historyTotals.val)}</div>
             </div>
           </div>
 

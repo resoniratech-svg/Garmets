@@ -1,4 +1,4 @@
-// Bidirectional sync between the app's DB object and the 17 normalized Supabase tables
+// Bidirectional sync between the app's DB object and the 20 normalized Supabase tables
 // defined in supabase/schema.sql.
 import { supabase } from '../lib/supabase'
 import { emptyCharges } from './constants'
@@ -19,7 +19,9 @@ import type {
   ProcessChargeConfig,
   ProductMasterConfig,
   Production,
+  PurchaseOrder,
   RawMaterialItem,
+  SectionId,
   StyleMaster,
   SupplierMaster,
   TransportMaster,
@@ -101,6 +103,8 @@ export async function loadDbFromSupabase(): Promise<DB | null> {
     productionRows,
     cuttingEntryRows,
     peopleRows,
+    purchaseOrderRows,
+    appSettingsRows,
   ] = await Promise.all([
     fetchAll('app_counters'),
     fetchAll('inwards'),
@@ -120,6 +124,8 @@ export async function loadDbFromSupabase(): Promise<DB | null> {
     fetchAll('productions'),
     fetchAll('cutting_entries'),
     fetchAll('people'),
+    fetchAll('purchase_orders'),
+    fetchAll('app_settings'),
   ])
 
   const hasAnyData =
@@ -131,7 +137,9 @@ export async function loadDbFromSupabase(): Promise<DB | null> {
     jobUnitRows.length > 0 ||
     transportRows.length > 0 ||
     fabricMasterRows.length > 0 ||
-    bomTemplateRows.length > 0
+    bomTemplateRows.length > 0 ||
+    purchaseOrderRows.length > 0 ||
+    peopleRows.length > 0
   if (!hasAnyData) return null
 
   const fabsByInward = new Map<string, InwardFabric[]>()
@@ -191,6 +199,8 @@ export async function loadDbFromSupabase(): Promise<DB | null> {
         supplier: s(r.supplier),
         ...(sOpt(r.supplier_location) ? { supplierLocation: sOpt(r.supplier_location) } : {}),
         ...(sOpt(r.transport) ? { transport: sOpt(r.transport) } : {}),
+        ...(nOpt(r.transport_freight) != null ? { transportFreight: nOpt(r.transport_freight) } : {}),
+        ...(typeof r.transport_freight_paid === 'boolean' ? { transportFreightPaid: r.transport_freight_paid } : {}),
         ...(sOpt(r.lr_no) ? { lrNo: sOpt(r.lr_no) } : {}),
         ...(nOpt(r.lot) != null ? { lot: nOpt(r.lot) } : {}),
         billNo: s(r.bill_no),
@@ -286,8 +296,12 @@ export async function loadDbFromSupabase(): Promise<DB | null> {
     pinNo: s(r.pin_no),
     state: s(r.state),
     gstNo: s(r.gst_no),
+    ...(sOpt(r.gst_state_code) ? { gstStateCode: sOpt(r.gst_state_code) } : {}),
     transportName: s(r.transport_name),
     crossingTransport: s(r.crossing_transport),
+    ...(Array.isArray(r.transports) && r.transports.length > 0
+      ? { transports: r.transports.map((x) => s(x)).filter(Boolean) }
+      : {}),
   }))
 
   const customers: CustomerMaster[] = customerRows.map((r) => ({
@@ -321,6 +335,7 @@ export async function loadDbFromSupabase(): Promise<DB | null> {
     address: s(r.address),
     city: s(r.city),
     gstNo: s(r.gst_no),
+    ...(sOpt(r.gst_state_code) ? { gstStateCode: sOpt(r.gst_state_code) } : {}),
     transportType: s(r.transport_type),
     contactPerson: s(r.contact_person),
     mobile: s(r.mobile),
@@ -479,6 +494,39 @@ export async function loadDbFromSupabase(): Promise<DB | null> {
     active: r.active !== false,
   }))
 
+  const purchaseOrders: PurchaseOrder[] = purchaseOrderRows
+    .map((r) => ({
+      id: s(r.id),
+      poNo: s(r.po_no),
+      poDate: s(r.po_date),
+      ...(sOpt(r.expected_date) ? { expectedDate: sOpt(r.expected_date) } : {}),
+      ...(sOpt(r.supplier_id) ? { supplierId: sOpt(r.supplier_id) } : {}),
+      supplierName: s(r.supplier_name),
+      ...(sOpt(r.supplier_location) ? { supplierLocation: sOpt(r.supplier_location) } : {}),
+      ...(sOpt(r.gst_state_code) ? { gstStateCode: sOpt(r.gst_state_code) } : {}),
+      ...(sOpt(r.transport_id) ? { transportId: sOpt(r.transport_id) } : {}),
+      ...(sOpt(r.transport_name) ? { transportName: sOpt(r.transport_name) } : {}),
+      status: (s(r.status, 'Draft') as PurchaseOrder['status']),
+      ...(sOpt(r.notes) ? { notes: sOpt(r.notes) } : {}),
+      ...(sOpt(r.linked_inward_id) ? { linkedInwardId: sOpt(r.linked_inward_id) } : {}),
+      ...(sOpt(r.linked_inward_no) ? { linkedInwardNo: sOpt(r.linked_inward_no) } : {}),
+      items: (r.items as PurchaseOrder['items']) ?? [],
+      createdAt: s(r.created_at),
+    }))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+
+  const settings = appSettingsRows[0]
+  const customSections: SectionId[] = Array.isArray(settings?.custom_sections)
+    ? (settings.custom_sections as SectionId[])
+    : []
+  const sectionLabels: Record<string, string> =
+    settings?.section_labels && typeof settings.section_labels === 'object'
+      ? (settings.section_labels as Record<string, string>)
+      : {}
+  const hiddenSections: SectionId[] = Array.isArray(settings?.hidden_sections)
+    ? (settings.hidden_sections as SectionId[])
+    : []
+
   const counter = countersRows[0]
   return {
     inwards,
@@ -488,6 +536,9 @@ export async function loadDbFromSupabase(): Promise<DB | null> {
     vendorRates,
     colourImages,
     people,
+    customSections,
+    sectionLabels,
+    hiddenSections,
     masters: {
       productConfig,
       suppliers,
@@ -496,16 +547,18 @@ export async function loadDbFromSupabase(): Promise<DB | null> {
       transports,
       fabrics,
       boms: boms.length > 0 ? boms : defaultMasters.boms,
+      purchaseOrders,
     },
     nextInward: counter ? n(counter.next_inward, 1522) : 1522,
     nextProduction: counter ? n(counter.next_production, 1) : 1,
     nextIssue: counter ? n(counter.next_issue, 100) : 100,
-    version: counter ? n(counter.version, 6) : 6,
+    nextPo: counter ? n(counter.next_po, 1) : 1,
+    version: counter ? n(counter.version, 7) : 7,
   }
 }
 
 /**
- * Persists the entire DB object to the 17 normalized Supabase tables in FK dependency order.
+ * Persists the entire DB object to the 20 normalized Supabase tables in FK dependency order.
  */
 export async function saveDbToSupabase(db: DB): Promise<void> {
   if (!supabase) return
@@ -518,7 +571,8 @@ export async function saveDbToSupabase(db: DB): Promise<void> {
       next_inward: db.nextInward,
       next_production: db.nextProduction,
       next_issue: db.nextIssue,
-      version: db.version ?? 6,
+      next_po: db.nextPo ?? 1,
+      version: db.version ?? 7,
     },
   ])
 
@@ -534,6 +588,8 @@ export async function saveDbToSupabase(db: DB): Promise<void> {
     supplier: i.supplier,
     supplier_location: i.supplierLocation ?? null,
     transport: i.transport ?? null,
+    transport_freight: i.transportFreight ?? null,
+    transport_freight_paid: Boolean(i.transportFreightPaid),
     lr_no: i.lrNo ?? null,
     lot: i.lot ?? null,
     bill_no: i.billNo ?? '',
@@ -740,8 +796,10 @@ export async function saveDbToSupabase(db: DB): Promise<void> {
     pin_no: x.pinNo,
     state: x.state,
     gst_no: x.gstNo,
+    gst_state_code: x.gstStateCode ?? '',
     transport_name: x.transportName,
     crossing_transport: x.crossingTransport,
+    transports: x.transports ?? [],
   }))
   const custRows: Row[] = m.customers.map((x) => ({
     id: x.id,
@@ -772,6 +830,7 @@ export async function saveDbToSupabase(db: DB): Promise<void> {
     address: x.address,
     city: x.city,
     gst_no: x.gstNo,
+    gst_state_code: x.gstStateCode ?? '',
     transport_type: x.transportType,
     contact_person: x.contactPerson,
     mobile: x.mobile,
@@ -836,4 +895,36 @@ export async function saveDbToSupabase(db: DB): Promise<void> {
   }))
   await upsertRows('people', peopleSaveRows)
   await pruneMissing('people', new Set(peopleSaveRows.map((r) => String(r.id))))
+
+  // 7. Purchase Orders
+  const poRows: Row[] = (m.purchaseOrders ?? []).map((po) => ({
+    id: po.id,
+    po_no: po.poNo,
+    po_date: po.poDate,
+    expected_date: po.expectedDate ?? null,
+    supplier_id: po.supplierId ?? null,
+    supplier_name: po.supplierName,
+    supplier_location: po.supplierLocation ?? null,
+    gst_state_code: po.gstStateCode ?? '',
+    transport_id: po.transportId ?? null,
+    transport_name: po.transportName ?? null,
+    status: po.status,
+    notes: po.notes ?? null,
+    linked_inward_id: po.linkedInwardId ?? null,
+    linked_inward_no: po.linkedInwardNo ?? null,
+    items: po.items ?? [],
+    created_at: po.createdAt,
+  }))
+  await upsertRows('purchase_orders', poRows)
+  await pruneMissing('purchase_orders', new Set(poRows.map((r) => String(r.id))))
+
+  // 8. App Settings (dynamic custom sections, labels, hidden sections)
+  await upsertRows('app_settings', [
+    {
+      id: 1,
+      custom_sections: db.customSections ?? [],
+      section_labels: db.sectionLabels ?? {},
+      hidden_sections: db.hiddenSections ?? [],
+    },
+  ])
 }

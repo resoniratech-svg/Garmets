@@ -10,12 +10,13 @@ create table if not exists public.app_counters (
   next_inward integer not null default 1522,
   next_production integer not null default 1,
   next_issue integer not null default 100,
-  version integer not null default 6,
+  next_po integer not null default 1,
+  version integer not null default 7,
   updated_at timestamptz not null default now()
 );
 
-insert into public.app_counters (id, next_inward, next_production, next_issue, version)
-values (1, 1522, 1, 100, 6)
+insert into public.app_counters (id, next_inward, next_production, next_issue, next_po, version)
+values (1, 1522, 1, 100, 1, 7)
 on conflict (id) do nothing;
 
 -- 2. Inwards (Fabric Purchases & Balance Returns)
@@ -30,6 +31,8 @@ create table if not exists public.inwards (
   supplier text not null,
   supplier_location text,
   transport text,
+  transport_freight numeric(14,2),
+  transport_freight_paid boolean not null default false,
   lr_no text,
   lot integer,
   bill_no text not null default '',
@@ -173,8 +176,10 @@ create table if not exists public.suppliers (
   pin_no text not null default '',
   state text not null default '',
   gst_no text not null default '',
+  gst_state_code text not null default '',
   transport_name text not null default '',
   crossing_transport text not null default '',
+  transports jsonb not null default '[]'::jsonb,
   updated_at timestamptz not null default now()
 );
 
@@ -214,6 +219,7 @@ create table if not exists public.transports (
   address text not null default '',
   city text not null default '',
   gst_no text not null default '',
+  gst_state_code text not null default '',
   transport_type text not null default '',
   contact_person text not null default '',
   mobile text not null default '',
@@ -347,6 +353,43 @@ create table if not exists public.cutting_entries (
 create index if not exists idx_cutting_entries_production on public.cutting_entries (production_id, sort_order);
 create index if not exists idx_cutting_entries_master on public.cutting_entries (assigned_master);
 
+-- 19. Purchase Orders (Purchase Master)
+create table if not exists public.purchase_orders (
+  id text primary key,
+  po_no text not null,
+  po_date text not null default '',
+  expected_date text,
+  supplier_id text,
+  supplier_name text not null default '',
+  supplier_location text,
+  gst_state_code text not null default '',
+  transport_id text,
+  transport_name text,
+  status text not null default 'Draft'
+    check (status in ('Draft', 'Ordered', 'Partially Received', 'Received', 'Cancelled')),
+  notes text,
+  linked_inward_id text,
+  linked_inward_no text,
+  items jsonb not null default '[]'::jsonb,
+  created_at text not null default to_char(now(), 'YYYY-MM-DD"T"HH24:MI'),
+  updated_at timestamptz not null default now()
+);
+create index if not exists idx_purchase_orders_po_no on public.purchase_orders (po_no);
+create index if not exists idx_purchase_orders_supplier on public.purchase_orders (supplier_name);
+create index if not exists idx_purchase_orders_status on public.purchase_orders (status);
+
+-- 20. App Settings (Singleton: custom sections, section labels & hidden sections)
+create table if not exists public.app_settings (
+  id integer primary key check (id = 1),
+  custom_sections jsonb not null default '[]'::jsonb,
+  section_labels jsonb not null default '{}'::jsonb,
+  hidden_sections jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default now()
+);
+insert into public.app_settings (id)
+values (1)
+on conflict (id) do nothing;
+
 -- =============================================================================
 -- Row Level Security (RLS)
 -- Enabled on every table.
@@ -362,7 +405,8 @@ declare
     'app_counters', 'inwards', 'inward_fabrics', 'pieces', 'styles',
     'raw_materials', 'vendor_rates', 'colour_images', 'product_config',
     'suppliers', 'customers', 'job_units', 'transports', 'fabric_masters',
-    'bom_templates', 'productions', 'cutting_entries', 'people'
+    'bom_templates', 'productions', 'cutting_entries', 'people',
+    'purchase_orders', 'app_settings'
   ];
 begin
   foreach t in array tables loop

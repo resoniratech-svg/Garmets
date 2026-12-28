@@ -344,12 +344,12 @@ export function UnitTag({ unit, short, className }: { unit: UnitId; short?: bool
 
 export function PageTitle({ title, sub, action }: { title: ReactNode; sub?: ReactNode; action?: ReactNode }) {
   return (
-    <div className="mb-4 flex items-start justify-between gap-3 md:mb-6">
+    <div className="mb-4 flex flex-wrap items-start justify-between gap-3 md:mb-6">
       <div className="min-w-0">
         <h1 className="text-2xl font-bold text-slate-900">{title}</h1>
         {sub && <div className="mt-1 text-sm text-slate-500">{sub}</div>}
       </div>
-      {action && <div className="hidden shrink-0 md:block">{action}</div>}
+      {action && <div className="hidden max-w-full shrink-0 md:block">{action}</div>}
     </div>
   )
 }

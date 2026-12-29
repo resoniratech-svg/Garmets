@@ -496,6 +496,14 @@ export function totals(items: { qty: number; rate: number }[]): Totals {
   return { qty: round2(q), cost: round2(cost), avg: q > 0 ? cost / q : 0 }
 }
 
+/** Extracts multiplier from piece-count units like "pcs1" -> 1, "pcs2" -> 2, "pcs 3" -> 3. Defaults to 1. */
+export function pcsUnitCount(unit?: string): number {
+  const m = (unit ?? '').trim().match(/^pcs?\s*(\d+(?:\.\d+)?)$/i)
+  if (!m) return 1
+  const n = Number(m[1])
+  return Number.isFinite(n) && n > 0 ? n : 1
+}
+
 export function bomConversionFactor(row: Pick<BomRow, 'unit' | 'consumeUnit' | 'conversionFactor'>): number {
   if (row.conversionFactor && row.conversionFactor > 0) return row.conversionFactor
   const consume = row.consumeUnit?.trim().toLowerCase()

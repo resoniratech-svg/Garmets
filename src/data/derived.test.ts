@@ -3,6 +3,7 @@ import { emptyCharges, EMPTY_FORM, productionTypeInfo, WORK_FIELDS } from './con
 import {
   autoTake,
   bomPerPiece,
+  bomRowAmount,
   calcCuttingColourSummary,
   calcCuttingFromRaw,
   calcOnePieceAvg,
@@ -26,6 +27,7 @@ import {
   NOT_SPLIT,
   parseLaySizeRatios,
   parseLaySizes,
+  pcsUnitCount,
   pieceAvailable,
   pieceUnit,
   productionTypeOf,
@@ -1052,5 +1054,46 @@ describe('Colour-wise Cutting Master calculations', () => {
     expect(cb.perPiece).toBeGreaterThan(cb.perPieceWithoutWastage)
     expect(cb.perPiece).toBe(104.81)
     expect(cb.perPieceWithoutWastage).toBe(103.33)
+  })
+})
+
+describe('BOM pcs1 / pcs2 / pcsN unit multipliers', () => {
+  it('parses piece multipliers safely from unit strings', () => {
+    expect(pcsUnitCount('pcs')).toBe(1)
+    expect(pcsUnitCount('pcs1')).toBe(1)
+    expect(pcsUnitCount('pcs2')).toBe(2)
+    expect(pcsUnitCount('PCS 3')).toBe(3)
+    expect(pcsUnitCount('pc4')).toBe(4)
+    expect(pcsUnitCount('pcs0')).toBe(1)
+    expect(pcsUnitCount('gross')).toBe(1)
+    expect(pcsUnitCount('kg')).toBe(1)
+  })
+
+  it('computes rate per piece as multiplier × base rate without double-multiplying', async () => {
+    const { fromBomDraft, toBomDraft } = await import('../components/Controls')
+    const draft = [
+      { id: '1', item: 'MAIN LABLE', unit: 'pcs1', rate: '1.5' },
+      { id: '2', item: 'BUTTER PAPER', unit: 'pcs1', rate: '0.5' },
+      { id: '3', item: 'MRPSTIKKAR & TAG', unit: 'pcs1', rate: '2' },
+      { id: '4', item: 'PAKING COVER', unit: 'pcs1', rate: '5' },
+      { id: '5', item: 'MASTER BOX', unit: 'pcs2', rate: '4' },
+      { id: '6', item: 'LOGO STIKKAR', unit: 'pcs1', rate: '1' },
+      { id: '7', item: 'MASTER CORTOON', unit: 'pcs1', rate: '2' },
+    ]
+    const saved = fromBomDraft(draft)
+    expect(saved.find((b) => b.id === '5')).toEqual({
+      id: '5',
+      item: 'MASTER BOX',
+      qtyPerPiece: 2,
+      unit: 'pcs2',
+      rate: 4,
+    })
+    expect(bomRowAmount(saved.find((b) => b.id === '5')!)).toBe(8)
+    expect(bomPerPiece(saved)).toBe(20)
+
+    // Reloading into editor keeps base rate 4 (does NOT become 8 -> 16)
+    const reloaded = toBomDraft(saved)
+    expect(reloaded.find((b) => b.id === '5')?.rate).toBe('4')
+    expect(bomPerPiece(fromBomDraft(reloaded))).toBe(20)
   })
 })

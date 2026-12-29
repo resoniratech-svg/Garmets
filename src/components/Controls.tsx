@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { BOM_ITEMS, BOM_UNITS, CHARGE_BASES, CHARGE_KEYS, CHARGE_ROWS, chargeLabel, COLOURS, emptyProcessCharges, unitChargeKey } from '../data/constants'
-import { bomPerPiece, bomRowAmount, canReturnBalance, chargesPerPiece, cuttingEntriesOf, cuttingEntryRawMaterial, gridTotal, isJobWork, jobWorkerNames, jobWorkPending, processChargesSummary, rawMaterial, resolveVendorRate, sortSizes, stepOf, withUsed } from '../data/derived'
+import { bomPerPiece, bomRowAmount, canReturnBalance, chargesPerPiece, cuttingEntriesOf, cuttingEntryRawMaterial, gridTotal, isJobWork, jobWorkerNames, jobWorkPending, pcsUnitCount, processChargesSummary, rawMaterial, resolveVendorRate, sortSizes, stepOf, withUsed } from '../data/derived'
 import { fmtDate, money, num, qty, round2, toNum, todayISO } from '../data/format'
 import { useData } from '../data/store'
 import type { BomRow, ChargeBasis, ChargeKey, Charges, DoneBy, Measure, PackedCell, PieceType, ProcessChargeConfig, Step, StyleDetails, UnitId } from '../data/types'
@@ -19,25 +19,31 @@ export interface BomDraft {
 
 export const toBomDraft = (rows: BomRow[] = []): BomDraft[] =>
   rows.map((b) => {
-    const amt = bomRowAmount(b)
+    const unit = b.unit || 'pcs'
+    const mult = pcsUnitCount(unit)
+    // For pcs1/pcs2/pcsN units, keep the unit rate per 1 piece in the input so changing pcs1 <-> pcs2 never double-multiplies.
+    const rateVal = mult > 1 ? (b.rate || 0) : (bomRowAmount(b) || b.rate || 0)
     return {
       id: b.id,
       item: b.item,
-      unit: b.unit || 'pcs',
-      rate: amt ? String(amt) : b.rate ? String(b.rate) : '',
+      unit,
+      rate: rateVal ? String(rateVal) : '',
     }
   })
 
 export const fromBomDraft = (rows: BomDraft[]): BomRow[] =>
   rows
     .filter((b) => b.item.trim())
-    .map((b) => ({
-      id: b.id,
-      item: b.item.trim(),
-      qtyPerPiece: 1,
-      unit: b.unit.trim() || 'pcs',
-      rate: toNum(b.rate),
-    }))
+    .map((b) => {
+      const unit = b.unit.trim() || 'pcs'
+      return {
+        id: b.id,
+        item: b.item.trim(),
+        qtyPerPiece: pcsUnitCount(unit),
+        unit,
+        rate: toNum(b.rate),
+      }
+    })
 
 export function BomPerPieceEditor({
   value,
@@ -64,11 +70,14 @@ export function BomPerPieceEditor({
     ...db.styles.flatMap((s) => (s.bom ?? []).map((b) => b.unit)),
     ...db.productions.flatMap((p) => (p.bom ?? []).map((b) => b.unit)),
   ])
-  const parsedRows = value.map((r) => ({
-    qtyPerPiece: 1,
-    rate: toNum(r.rate),
-    unit: r.unit.trim() || 'pcs',
-  }))
+  const parsedRows = value.map((r) => {
+    const unit = r.unit.trim() || 'pcs'
+    return {
+      qtyPerPiece: pcsUnitCount(unit),
+      rate: toNum(r.rate),
+      unit,
+    }
+  })
   const perPc = bomPerPiece(parsedRows)
 
   useEffect(() => {
@@ -110,19 +119,29 @@ export function BomPerPieceEditor({
               <th className="border-r border-slate-200 px-2.5 py-2 font-semibold">Item</th>
               <th className="w-28 border-r border-slate-200 px-2.5 py-2 font-semibold">Unit</th>
               <th className="w-32 border-r border-slate-200 px-2.5 py-2 text-right font-semibold">Rate / pc (₹)</th>
+              <th className="w-32 border-r border-slate-200 px-2.5 py-2 text-right font-semibold">Total Rate (₹)</th>
               {pieces > 0 && <th className="w-32 px-2.5 py-2 text-right font-semibold">Total ({num(pieces)} pcs)</th>}
             </tr>
           </thead>
           <tbody>
             {value.map((b, i) => {
-              const amt = round2(toNum(b.rate))
+              const unit = b.unit || 'pcs'
+              const mult = pcsUnitCount(unit)
+              const baseRate = round2(toNum(b.rate))
+              const amt = round2(baseRate * mult)
               return (
                 <tr key={b.id} className="border-b border-slate-200">
                   <td className="border-r border-slate-200 px-2.5 py-2 font-semibold text-slate-500 tabular-nums">{i + 1}</td>
                   <td className="border-r border-slate-200 px-2.5 py-2 font-semibold text-slate-900">{b.item || '—'}</td>
-                  <td className="border-r border-slate-200 px-2.5 py-2 text-slate-700">{b.unit || 'pcs'}</td>
+                  <td className="border-r border-slate-200 px-2.5 py-2 text-slate-700">{unit}</td>
+                  <td className="border-r border-slate-200 px-2.5 py-2 text-right tabular-nums text-slate-700">
+                    {money(baseRate)}
+                  </td>
                   <td className="border-r border-slate-200 px-2.5 py-2 text-right font-semibold tabular-nums text-slate-900">
                     {money(amt)}
+                    {mult > 1 && baseRate > 0 && (
+                      <span className="block text-[10px] font-medium text-indigo-600">{mult} × {baseRate}</span>
+                    )}
                   </td>
                   {pieces > 0 && (
                     <td className="px-2.5 py-2 text-right font-semibold tabular-nums text-slate-900">
@@ -135,7 +154,7 @@ export function BomPerPieceEditor({
           </tbody>
           <tfoot className="border-t border-slate-300 bg-indigo-50/60 font-bold text-indigo-950">
             <tr>
-              <td className="border-r border-slate-200 px-2.5 py-2.5" colSpan={3}>
+              <td className="border-r border-slate-200 px-2.5 py-2.5" colSpan={4}>
                 BOM total per piece
               </td>
               <td className="border-r border-slate-200 px-2.5 py-2.5 text-right tabular-nums">
@@ -169,6 +188,7 @@ export function BomPerPieceEditor({
                 <th className="min-w-44 border-r border-slate-200 px-2.5 py-2 font-semibold">Item</th>
                 <th className="w-32 border-r border-slate-200 px-2.5 py-2 font-semibold">Unit</th>
                 <th className="w-32 border-r border-slate-200 px-2.5 py-2 text-right font-semibold">Rate / pc (₹)</th>
+                <th className="w-32 border-r border-slate-200 px-2.5 py-2 text-right font-semibold">Total Rate (₹)</th>
                 {pieces > 0 && (
                   <th className="w-32 border-r border-slate-200 px-2.5 py-2 text-right font-semibold">
                     Total ({num(pieces)} pcs)
@@ -179,7 +199,9 @@ export function BomPerPieceEditor({
             </thead>
             <tbody>
               {value.map((b, i) => {
-                const amtPc = round2(toNum(b.rate))
+                const mult = pcsUnitCount(b.unit)
+                const baseRate = round2(toNum(b.rate))
+                const amtPc = round2(baseRate * mult)
                 return (
                   <tr key={b.id} className="border-b border-slate-200 hover:bg-slate-50/50">
                     <td className="border-r border-slate-200 px-2.5 py-1.5 font-semibold text-slate-500 tabular-nums">
@@ -210,6 +232,12 @@ export function BomPerPieceEditor({
                         placeholder="0"
                       />
                     </td>
+                    <td className="border-r border-slate-200 px-2.5 py-1.5 text-right font-semibold tabular-nums text-slate-900">
+                      {money(amtPc)}
+                      {mult > 1 && baseRate > 0 && (
+                        <span className="block text-[10px] font-medium text-indigo-600">{mult} × {baseRate}</span>
+                      )}
+                    </td>
                     {pieces > 0 && (
                       <td className="border-r border-slate-200 px-2.5 py-1.5 text-right font-semibold tabular-nums text-slate-900">
                         {money(round2(amtPc * pieces))}
@@ -238,7 +266,7 @@ export function BomPerPieceEditor({
             </tbody>
             <tfoot className="border-t border-slate-300 bg-indigo-50/60 font-bold text-indigo-950">
               <tr>
-                <td className="border-r border-slate-200 px-2.5 py-2.5" colSpan={3}>
+                <td className="border-r border-slate-200 px-2.5 py-2.5" colSpan={4}>
                   BOM total per piece
                 </td>
                 <td className="border-r border-slate-200 px-2.5 py-2.5 text-right tabular-nums">

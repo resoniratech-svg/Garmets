@@ -174,7 +174,7 @@ export const MODELS = ['Regular', 'Slim Fit', 'Semi Baggy', 'Mid Length', 'Knee 
 export const STYLE_STATUSES = ['Regular', 'Close', 'Suspense', 'Sport Team', 'N/A']
 export const SLEEVES = ['Half', 'Full', 'N/A']
 export const BOM_ITEMS = ['Main Fabric', 'Shirt Buttons', 'Buttons', 'Sewing Thread', 'Collar Fusing', 'Main Label', 'Size Label', 'Wash Care Label', 'Packing Cover', 'Carton Box', 'Zip', 'Elastic', 'Polybag', 'Carton']
-export const BOM_UNITS = ['pcs', 'g', 'grams', 'dozen', 'gross', 'cone', 'm', 'kg', 'box', 'bundle']
+export const BOM_UNITS = ['pcs', 'pcs1', 'pcs2', 'pcs3', 'pcs4', 'g', 'grams', 'dozen', 'gross', 'cone', 'm', 'kg', 'box', 'bundle']
 
 /** Standard unit conversion factors into rate units (configurable per BOM row). */
 export const BOM_UNIT_CONVERSIONS: Record<string, number> = {

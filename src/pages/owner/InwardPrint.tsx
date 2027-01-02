@@ -13,7 +13,7 @@ export default function InwardPrint() {
   const billM = round2(inwards.filter((i) => inwardUnit(i) === 'm').reduce((s, i) => s + (i.billQty || 0), 0))
   const diffKg = round2(totalKg - billKg)
   const diffM = round2(totalM - billM)
-  const totalPieces = inwards.reduce((s, i) => s + i.pieces.length, 0)
+  const totalPieces = inwards.reduce((s, i) => s + inwardFabricTotals(i).pieces, 0)
   const totalBillAmt = round2(inwards.reduce((s, i) => s + (i.billAmount || 0), 0))
 
   return (

@@ -2,14 +2,14 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { CheckLine } from '../../components/shared'
 import { ActionBar, Button, DataList, EmptyState, PageTitle, useRun } from '../../components/ui'
-import { inwardDate, inwardFabricTotals, inwardUnit, pieceUsed } from '../../data/derived'
+import { inwardDate, inwardFabricTotals, inwardUnit, piecePcsCount, pieceUsed } from '../../data/derived'
 import { fmtDate, num3, qty } from '../../data/format'
 import { useData } from '../../data/store'
 import type { Inward } from '../../data/types'
 
 const pieceCount = (i: Inward) => {
-  const l = i.pieces.filter((p) => p.type === 'Lump').length
-  const r = i.pieces.length - l
+  const l = i.pieces.reduce((s, p) => (p.type === 'Lump' ? s + piecePcsCount(p) : s), 0)
+  const r = i.pieces.reduce((s, p) => (p.type !== 'Lump' ? s + piecePcsCount(p) : s), 0)
   return [l && `${l} lump${l > 1 ? 's' : ''}`, r && `${r} roll${r > 1 ? 's' : ''}`].filter(Boolean).join(' · ')
 }
 const formatInwardQuantities = (i: Inward) => {

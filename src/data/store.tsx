@@ -544,6 +544,26 @@ export function DataProvider({ children }: { children: ReactNode }) {
     try {
       const remote = await loadDbFromSupabase()
       if (remote) {
+        // Preserve locally stored pcsCount on pieces until public.pieces.pcs_count exists in Supabase
+        for (const rInw of remote.inwards) {
+          const lInw = ref.current.inwards.find((x) => x.id === rInw.id)
+          if (!lInw) continue
+          for (const rPc of rInw.pieces) {
+            const lPc = lInw.pieces.find((x) => x.id === rPc.id)
+            if (rPc.pcsCount === undefined && lPc?.pcsCount && lPc.pcsCount > 1) {
+              rPc.pcsCount = lPc.pcsCount
+            }
+          }
+        }
+        // Preserve locally stored crossingTransport on POs until public.purchase_orders.crossing_transport exists in Supabase
+        if (remote.masters?.purchaseOrders && ref.current.masters?.purchaseOrders) {
+          for (const rPo of remote.masters.purchaseOrders) {
+            const lPo = ref.current.masters.purchaseOrders.find((x) => x.id === rPo.id)
+            if (lPo?.crossingTransport && !rPo.crossingTransport) {
+              rPo.crossingTransport = lPo.crossingTransport
+            }
+          }
+        }
         const upgraded = migrate(remote)
         ref.current = upgraded
         localStorage.setItem(DB_KEY, JSON.stringify(upgraded))

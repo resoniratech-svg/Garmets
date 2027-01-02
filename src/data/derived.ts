@@ -496,9 +496,10 @@ export function totals(items: { qty: number; rate: number }[]): Totals {
   return { qty: round2(q), cost: round2(cost), avg: q > 0 ? cost / q : 0 }
 }
 
-/** Extracts multiplier from piece-count units like "pcs1" -> 1, "pcs2" -> 2, "pcs 3" -> 3. Defaults to 1. */
+/** Extracts multiplier from piece-count units like "2 pcs", "2pcs", or legacy "pcs2". Defaults to 1. */
 export function pcsUnitCount(unit?: string): number {
-  const m = (unit ?? '').trim().match(/^pcs?\s*(\d+(?:\.\d+)?)$/i)
+  const s = (unit ?? '').trim()
+  const m = s.match(/^(\d+(?:\.\d+)?)\s*pcs?$/i) ?? s.match(/^pcs?\s*(\d+(?:\.\d+)?)$/i)
   if (!m) return 1
   const n = Number(m[1])
   return Number.isFinite(n) && n > 0 ? n : 1
@@ -588,6 +589,12 @@ export interface InwardTotalsSummary {
   totalValue: number
 }
 
+/** Physical number of lumps/rolls represented by one Piece row (defaults to 1). */
+export const piecePcsCount = (pc: Pick<Piece, 'pcsCount'>): number => {
+  const n = Math.round(Number(pc.pcsCount ?? 1))
+  return Number.isFinite(n) && n >= 1 ? n : 1
+}
+
 export function inwardFabricTotals(inw: Inward): InwardTotalsSummary {
   const map = new Map<string, InwardFabricTotal>()
   for (const fab of inw.fabrics ?? []) {
@@ -596,14 +603,15 @@ export function inwardFabricTotals(inw: Inward): InwardTotalsSummary {
   for (const pc of inw.pieces) {
     const fab = inwardFabricOfPiece(inw, pc)
     const u = pieceUnit(inw, pc)
+    const count = piecePcsCount(pc)
     let entry = map.get(fab.id)
     if (!entry) {
       entry = { fabricId: fab.id, name: fab.name, price: fab.price, lumps: 0, rolls: 0, pieces: 0, qty: 0, qtyKg: 0, qtyM: 0, value: 0 }
       map.set(fab.id, entry)
     }
-    entry.pieces++
-    if (pc.type === 'Lump') entry.lumps++
-    else entry.rolls++
+    entry.pieces += count
+    if (pc.type === 'Lump') entry.lumps += count
+    else entry.rolls += count
     entry.qty = round3(entry.qty + pc.qty)
     if (u === 'kg') entry.qtyKg = round3(entry.qtyKg + pc.qty)
     else entry.qtyM = round3(entry.qtyM + pc.qty)
@@ -814,10 +822,11 @@ export function fabricSummaries(db: DB): FabricSummary[] {
       g.availCost += avail * rate
 
       if (avail > 0.004) {
-        g.pieces++
+        const count = piecePcsCount(pc)
+        g.pieces += count
         g.inwardIds.add(inw.id)
-        if (pc.type === 'Lump') g.lumps++
-        else g.rolls++
+        if (pc.type === 'Lump') g.lumps += count
+        else g.rolls += count
       }
 
       const uses = pieceUses.get(pc.id) ?? []

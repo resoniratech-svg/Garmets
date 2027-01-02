@@ -15,7 +15,7 @@ import type { FabricMaster, Inward, Measure, PieceType, SupplierMaster, Transpor
 type MasterPrompt =
   | { kind: 'supplier'; name: string }
   | { kind: 'transport'; name: string }
-  | { kind: 'fabric'; name: string; groupId: string }
+  | { kind: 'fabric'; name: string; rowId: string }
 
 interface SaveOverrides {
   supplier?: string
@@ -24,21 +24,10 @@ interface SaveOverrides {
   fabrics?: Record<string, { name?: string; price?: string; gsm?: string; width?: string; image?: string }>
 }
 
-interface RollRow {
+interface EntryRow {
   id: string
   existingId?: string
   usedQty?: number
-  type: PieceType
-  qty: string
-  unit: Measure
-  parcelNo: string
-  altQty?: number
-  altMeasure?: Measure
-  remarks: string
-}
-
-interface ColourGroup {
-  id: string
   fabricId: string
   fabricName: string
   price: string
@@ -46,7 +35,19 @@ interface ColourGroup {
   width: string
   colour: string
   image?: string
-  rolls: RollRow[]
+  type: PieceType
+  unit: Measure
+  pcsCount: string
+  qty: string
+  parcelNo: string
+  altQty?: number
+  altMeasure?: Measure
+  remarks: string
+}
+
+const parsePcsCount = (raw: string): number => {
+  const n = Math.round(parseFloat(raw.trim()))
+  return Number.isFinite(n) && n >= 1 ? n : 1
 }
 
 const fmtClean = (n: number) => new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 }).format(round3(n))
@@ -58,12 +59,30 @@ const parsePastedWeights = (raw: string): number[] =>
     .filter((n) => Number.isFinite(n) && n > 0)
     .map((n) => round3(n))
 
-function buildInitialGroups(existing: Inward | undefined, defaultUnit: Measure): ColourGroup[] {
+function makeBlankRow(unit: Measure, from?: Partial<EntryRow>): EntryRow {
+  return {
+    id: uid(),
+    fabricId: uid(),
+    fabricName: from?.fabricName ?? '',
+    price: from?.price ?? '',
+    gsm: from?.gsm ?? '',
+    width: from?.width ?? '',
+    colour: from?.colour ?? '',
+    image: from?.image,
+    type: from?.type ?? 'Roll',
+    unit: from?.unit ?? unit,
+    pcsCount: from?.pcsCount || '1',
+    qty: '',
+    parcelNo: '',
+    remarks: '',
+  }
+}
+
+function buildInitialRows(existing: Inward | undefined, defaultUnit: Measure): EntryRow[] {
   if (!existing?.pieces?.length) {
     const firstFab = existing?.fabrics?.[0]
     return [
-      {
-        id: uid(),
+      makeBlankRow(defaultUnit, {
         fabricId: firstFab?.id || uid(),
         fabricName: firstFab?.name ?? existing?.fabric ?? '',
         price: firstFab?.price ? String(firstFab.price) : '',
@@ -71,53 +90,39 @@ function buildInitialGroups(existing: Inward | undefined, defaultUnit: Measure):
         width: firstFab?.width ?? '',
         colour: firstFab?.colour ?? '',
         image: firstFab?.image,
-        rolls: [{ id: uid(), type: 'Roll', qty: '', unit: defaultUnit, parcelNo: '', remarks: '' }],
-      },
+      }),
     ]
   }
-  const groups: ColourGroup[] = []
-  const byKey = new Map<string, ColourGroup>()
-  for (const p of existing.pieces) {
+  const rows: EntryRow[] = existing.pieces.map((p) => {
     const fab = inwardFabricOfPiece(existing, p)
-    const fabId = p.fabricId ?? fab.id
-    const colourName = pieceColour(existing, p) || fab.colour?.trim() || ''
-    const key = `${fabId}::${colourName.trim().toLowerCase()}`
-    let g = byKey.get(key)
-    if (!g) {
-      g = {
-        id: uid(),
-        fabricId: fabId,
-        fabricName: fab.name ?? '',
-        price: fab.price ? String(fab.price) : '',
-        gsm: fab.gsm ?? '',
-        width: fab.width ?? '',
-        colour: colourName,
-        image: fab.image,
-        rolls: [],
-      }
-      byKey.set(key, g)
-      groups.push(g)
-    }
-    const unit = pieceUnit(existing, p)
-    g.rolls.push({
+    return {
       id: p.id,
       existingId: p.id,
       usedQty: pieceUsed(p),
+      fabricId: p.fabricId ?? fab.id,
+      fabricName: fab.name ?? '',
+      price: fab.price ? String(fab.price) : '',
+      gsm: fab.gsm ?? '',
+      width: fab.width ?? '',
+      colour: pieceColour(existing, p) || fab.colour?.trim() || '',
+      image: fab.image,
       type: p.type,
+      unit: pieceUnit(existing, p),
+      pcsCount: String(Math.max(1, Math.round(p.pcsCount ?? 1))),
       qty: p.qty ? String(round3(p.qty)) : '',
-      unit,
       parcelNo: p.parcelNo ?? '',
       altQty: p.altQty,
       altMeasure: p.altMeasure,
       remarks: p.remarks ?? '',
-    })
-  }
-  for (const g of groups) {
-    const last = g.rolls[g.rolls.length - 1]
-    g.rolls.push({ id: uid(), type: last?.type ?? 'Roll', qty: '', unit: last?.unit ?? defaultUnit, parcelNo: '', remarks: '' })
-  }
-  return groups
+    }
+  })
+  const last = rows[rows.length - 1]
+  rows.push(makeBlankRow(last?.unit ?? defaultUnit, last))
+  return rows
 }
+
+const cellInputCls =
+  '!min-h-8 h-8 w-full !rounded-none !border-0 !bg-transparent !px-2 !text-xs !shadow-none focus:!bg-indigo-50/50 focus:!ring-1 focus:!ring-inset focus:!ring-indigo-400'
 
 export default function InwardNew() {
   const { id } = useParams()
@@ -170,9 +175,9 @@ export default function InwardNew() {
         },
   )
 
-  const [colourGroups, setColourGroups] = useState<ColourGroup[]>(() => {
+  const [rows, setRows] = useState<EntryRow[]>(() => {
     if (!existing && sourcePo?.items.length) {
-      return sourcePo.items.map((item) => ({
+      const poRows: EntryRow[] = sourcePo.items.map((item) => ({
         id: uid(),
         fabricId: uid(),
         fabricName: item.fabricName,
@@ -180,21 +185,35 @@ export default function InwardNew() {
         gsm: item.gsm ?? '',
         width: item.width ?? '',
         colour: item.colour ?? '',
-        rolls: [{ id: uid(), type: 'Roll', qty: String(item.qty), unit: item.unit, parcelNo: '', remarks: `PO ${sourcePo.poNo}` }],
+        image: item.image,
+        type: 'Roll',
+        unit: item.unit,
+        pcsCount: '1',
+        qty: String(item.qty),
+        parcelNo: '',
+        remarks: `PO ${sourcePo.poNo}`,
       }))
+      const last = poRows[poRows.length - 1]
+      poRows.push(makeBlankRow(last.unit, last))
+      return poRows
     }
-    return buildInitialGroups(existing, existingUnit)
+    return buildInitialRows(existing, existingUnit)
   })
 
-  const [pasteGroupId, setPasteGroupId] = useState<string | null>(null)
-  const [cameraGroupId, setCameraGroupId] = useState<string | null>(null)
+  const [showSpecs, setShowSpecs] = useState(() => Boolean(existing?.fabrics?.some((x) => x.gsm?.trim() || x.width?.trim())))
+  const [pasteOpen, setPasteOpen] = useState(false)
   const [pasteText, setPasteText] = useState('')
-  const [pasteUnit, setPasteUnit] = useState<Measure>(existingUnit)
+  const [photoMenuRowId, setPhotoMenuRowId] = useState<string | null>(null)
+  const [previewImg, setPreviewImg] = useState<{ src: string; alt: string } | null>(null)
+  const [cameraRowId, setCameraRowId] = useState<string | null>(null)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [standalonePrompt, setStandalonePrompt] = useState<MasterPrompt | null>(null)
   const [saveQueue, setSaveQueue] = useState<{ items: MasterPrompt[]; index: number; openPrint: boolean; overrides: SaveOverrides } | null>(null)
+
+  const baleRefs = useRef<Record<string, HTMLInputElement | null>>({})
   const qtyRefs = useRef<Record<string, HTMLInputElement | null>>({})
-  const focusNext = useRef<string | null>(null)
+  const focusNext = useRef<{ rowId: string; field: 'bale' | 'qty' } | null>(null)
+
   const masters = ensureMasters(db.masters)
   const findSupplier = (name: string) => {
     const k = name.trim().toLowerCase()
@@ -210,11 +229,37 @@ export default function InwardNew() {
   }
 
   useEffect(() => {
-    if (focusNext.current) {
-      qtyRefs.current[focusNext.current]?.focus()
+    if (!focusNext.current) return
+    const { rowId, field } = focusNext.current
+    const el = field === 'bale' ? baleRefs.current[rowId] : qtyRefs.current[rowId]
+    if (el) {
+      el.focus()
       focusNext.current = null
     }
-  }, [colourGroups])
+  }, [rows])
+
+  useEffect(() => {
+    if (!photoMenuRowId) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPhotoMenuRowId(null)
+    }
+    const onClick = () => setPhotoMenuRowId(null)
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('click', onClick)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('click', onClick)
+    }
+  }, [photoMenuRowId])
+
+  useEffect(() => {
+    if (!previewImg) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewImg(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [previewImg])
 
   if (id && !existing) {
     return (
@@ -241,12 +286,10 @@ export default function InwardNew() {
         const supTrs = supKey ? supplierTransportsList(matched, db.inwards, supName) : []
 
         if (matched || latestBill) {
-          // Auto-fill Supplier Location from Party Master or latest inward
           const autoLoc = (matched?.city || latestBill?.supplierLocation || latestBill?.location || '').trim()
           if (autoLoc) next.supplierLocation = autoLoc
 
           if (supTrs.length === 1) {
-            // Single transport: auto-fill Transport Name & default freight rate if available
             next.transport = supTrs[0]
             const trMaster = findTransport(supTrs[0])
             if (trMaster?.fixedParcelRate?.trim() && !prev.transportFreight.trim()) {
@@ -255,7 +298,6 @@ export default function InwardNew() {
               next.transportFreight = String(latestBill.transportFreight)
             }
           } else if (supTrs.length > 1) {
-            // Multiple transports: let the user choose from that supplier's dropdown
             const curMatch = supTrs.some((t) => t.toLowerCase() === prev.transport.trim().toLowerCase())
             if (!curMatch) next.transport = ''
           }
@@ -271,206 +313,168 @@ export default function InwardNew() {
     setErrors((e) => ({ ...e, [k]: '' }))
     if (k === 'billUnit' && !existing) {
       const nextUnit = v as Measure
-      setColourGroups((gs) =>
-        gs.map((g) => ({
-          ...g,
-          rolls: g.rolls.map((r) => (!r.qty.trim() && !(r.usedQty && r.usedQty > 0.004) ? { ...r, unit: nextUnit } : r)),
-        })),
+      setRows((prev) =>
+        prev.map((r) => (!r.qty.trim() && !(r.usedQty && r.usedQty > 0.004) ? { ...r, unit: nextUnit } : r)),
       )
     }
   }
 
-  const setGroup = (groupId: string, patch: Partial<ColourGroup>) => {
-    setColourGroups((gs) =>
-      gs.map((g) => {
-        if (g.id !== groupId) return g
-        const next = { ...g, ...patch }
-        if (patch.fabricName !== undefined) {
-          const matched = findFabric(patch.fabricName)
-          if (matched) {
-            if (!g.price.trim() && matched.purchaseRate > 0) next.price = String(matched.purchaseRate)
-            if (!g.gsm.trim() && matched.gsm.trim()) next.gsm = matched.gsm.trim()
-            if (!g.width.trim() && matched.width.trim()) next.width = matched.width.trim()
-            if (!g.image && matched.image) next.image = matched.image
+  const updateRow = (rowId: string, patch: Partial<EntryRow>, opts?: { skipTrailing?: boolean }) => {
+    setRows((prev) => {
+      const targetRow = prev.find((r) => r.id === rowId)
+      const matchedFab = patch.fabricName !== undefined ? findFabric(patch.fabricName) : undefined
+      const resolvedFabricName = patch.fabricName ?? targetRow?.fabricName ?? ''
+      const fabKey = resolvedFabricName.trim().toLowerCase()
+
+      let next = prev.map((r, idx) => {
+        if (r.id !== rowId) {
+          // Smart photo sharing: setting a photo applies to same-fabric rows that don't have one yet
+          if (patch.image && fabKey && r.fabricName.trim().toLowerCase() === fabKey && !r.image) {
+            return { ...r, image: patch.image }
           }
-        }
-        return next
-      }),
-    )
-    setErrors((e) => ({ ...e, pieces: '' }))
-  }
-
-  const addColourGroup = () => {
-    const prevGroup = colourGroups[colourGroups.length - 1]
-    const rollId = uid()
-    focusNext.current = rollId
-    setColourGroups((gs) => [
-      ...gs,
-      {
-        id: uid(),
-        fabricId: uid(),
-        fabricName: prevGroup?.fabricName ?? '',
-        price: prevGroup?.price ?? '',
-        gsm: prevGroup?.gsm ?? '',
-        width: prevGroup?.width ?? '',
-        colour: '',
-        rolls: [{ id: rollId, type: prevGroup?.rolls[0]?.type ?? 'Roll', qty: '', unit: prevGroup?.rolls[0]?.unit ?? f.billUnit, parcelNo: '', remarks: '' }],
-      },
-    ])
-    setErrors((e) => ({ ...e, pieces: '' }))
-  }
-
-  const removeColourGroup = (groupId: string) => {
-    if (colourGroups.length <= 1) return
-    const target = colourGroups.find((g) => g.id === groupId)
-    if (!target) return
-    if (target.rolls.some((r) => (r.usedQty ?? 0) > 0.004)) return
-    setColourGroups((gs) => gs.filter((g) => g.id !== groupId))
-    if (pasteGroupId === groupId) setPasteGroupId(null)
-    setErrors((e) => ({ ...e, pieces: '' }))
-  }
-
-  const setRoll = (groupId: string, rollId: string, patch: Partial<RollRow>) => {
-    setColourGroups((gs) =>
-      gs.map((g) => {
-        if (g.id !== groupId) return g
-        const nextRolls = g.rolls.map((r) => (r.id === rollId ? { ...r, ...patch } : r))
-        while (
-          nextRolls.length >= 2 &&
-          !nextRolls[nextRolls.length - 1].qty.trim() &&
-          !nextRolls[nextRolls.length - 1].existingId &&
-          !nextRolls[nextRolls.length - 2].qty.trim() &&
-          !nextRolls[nextRolls.length - 2].existingId
-        ) {
-          nextRolls.pop()
-        }
-        const last = nextRolls[nextRolls.length - 1]
-        if (last && last.qty.trim() !== '') {
-          nextRolls.push({
-            id: uid(),
-            type: last.type ?? 'Roll',
-            qty: '',
-            unit: last.unit ?? f.billUnit,
-            parcelNo: last.parcelNo ?? '',
-            remarks: '',
-          })
-        }
-        return { ...g, rolls: nextRolls }
-      }),
-    )
-    setErrors((e) => ({ ...e, pieces: '' }))
-  }
-
-  const setGroupUnit = (groupId: string, nextUnit: Measure) => {
-    setColourGroups((gs) =>
-      gs.map((g) =>
-        g.id === groupId
-          ? { ...g, rolls: g.rolls.map((r) => ((r.usedQty ?? 0) > 0.004 ? r : { ...r, unit: nextUnit })) }
-          : g,
-      ),
-    )
-    setErrors((e) => ({ ...e, pieces: '' }))
-  }
-
-  const setGroupType = (groupId: string, nextType: PieceType) => {
-    setColourGroups((gs) =>
-      gs.map((g) =>
-        g.id === groupId
-          ? { ...g, rolls: g.rolls.map((r) => ((r.usedQty ?? 0) > 0.004 ? r : { ...r, type: nextType })) }
-          : g,
-      ),
-    )
-    setErrors((e) => ({ ...e, pieces: '' }))
-  }
-
-  const setGroupParcel = (groupId: string, parcelNo: string) => {
-    setColourGroups((gs) =>
-      gs.map((g) => (g.id === groupId ? { ...g, rolls: g.rolls.map((r) => ({ ...r, parcelNo })) } : g)),
-    )
-    setErrors((e) => ({ ...e, pieces: '' }))
-  }
-
-  const addRoll = (groupId: string, fromRoll?: RollRow) => {
-    const group = colourGroups.find((g) => g.id === groupId)
-    const prev = fromRoll ?? group?.rolls[group.rolls.length - 1]
-    const rollId = uid()
-    focusNext.current = rollId
-    setColourGroups((gs) =>
-      gs.map((g) =>
-        g.id === groupId
-          ? {
-              ...g,
-              rolls: [
-                ...g.rolls,
-                {
-                  id: rollId,
-                  type: prev?.type ?? 'Roll',
-                  qty: '',
-                  unit: prev?.unit ?? f.billUnit,
-                  parcelNo: prev?.parcelNo ?? '',
-                  remarks: '',
-                },
-              ],
+          // When filling Row N left-to-right (entering Rate/Type/Unit/PCS/Fabric after Qty spawned the blank trailing row),
+          // keep that trailing blank row in sync so the next bale inherits all values automatically.
+          const isTrailingBlankAfterEdited =
+            idx === prev.length - 1 &&
+            prev[idx - 1]?.id === rowId &&
+            !r.qty.trim() &&
+            !r.parcelNo.trim() &&
+            !r.existingId
+          if (isTrailingBlankAfterEdited) {
+            return {
+              ...r,
+              ...(patch.fabricName !== undefined ? { fabricName: patch.fabricName } : {}),
+              ...(patch.price !== undefined ? { price: patch.price } : {}),
+              ...(patch.gsm !== undefined ? { gsm: patch.gsm } : {}),
+              ...(patch.width !== undefined ? { width: patch.width } : {}),
+              ...(patch.image !== undefined ? { image: patch.image } : {}),
+              ...(patch.type !== undefined ? { type: patch.type } : {}),
+              ...(patch.unit !== undefined ? { unit: patch.unit } : {}),
+              ...(patch.pcsCount !== undefined ? { pcsCount: patch.pcsCount } : {}),
+              ...(matchedFab && patch.fabricName !== undefined
+                ? {
+                    ...(!r.price.trim() && matchedFab.purchaseRate > 0 ? { price: String(matchedFab.purchaseRate) } : {}),
+                    ...(!r.gsm.trim() && matchedFab.gsm.trim() ? { gsm: matchedFab.gsm.trim() } : {}),
+                    ...(!r.width.trim() && matchedFab.width.trim() ? { width: matchedFab.width.trim() } : {}),
+                    ...(!r.image && matchedFab.image ? { image: matchedFab.image } : {}),
+                  }
+                : {}),
             }
-          : g,
-      ),
-    )
+          }
+          return r
+        }
+        const updated: EntryRow = { ...r, ...patch }
+        if (patch.fabricName !== undefined && matchedFab) {
+          if (!r.price.trim() && matchedFab.purchaseRate > 0) updated.price = String(matchedFab.purchaseRate)
+          if (!r.gsm.trim() && matchedFab.gsm.trim()) updated.gsm = matchedFab.gsm.trim()
+          if (!r.width.trim() && matchedFab.width.trim()) updated.width = matchedFab.width.trim()
+          if (!r.image && matchedFab.image) updated.image = matchedFab.image
+        }
+        // When selecting a fabric on a row that has no photo yet, inherit from another row with the same fabric
+        if (patch.fabricName !== undefined && !updated.image && fabKey) {
+          const siblingWithImg = prev.find((x) => x.id !== rowId && x.fabricName.trim().toLowerCase() === fabKey && x.image)
+          if (siblingWithImg?.image) updated.image = siblingWithImg.image
+        }
+        return updated
+      })
+
+      if (!opts?.skipTrailing) {
+        // Trim extra consecutive trailing blank rows (keep at most 1 blank row ready for input)
+        while (
+          next.length >= 2 &&
+          !next[next.length - 1].qty.trim() &&
+          !next[next.length - 1].parcelNo.trim() &&
+          !next[next.length - 1].existingId &&
+          !next[next.length - 2].qty.trim() &&
+          !next[next.length - 2].parcelNo.trim() &&
+          !next[next.length - 2].existingId
+        ) {
+          next = next.slice(0, -1)
+        }
+        // Auto-append a fresh row inheriting Fabric/Image/Rate/Type/Unit/PCS once user types a qty into the last row
+        const last = next[next.length - 1]
+        if (last && last.qty.trim() !== '') {
+          next = [...next, makeBlankRow(last.unit, last)]
+        }
+      }
+      return next
+    })
     setErrors((e) => ({ ...e, pieces: '' }))
   }
 
-  const removeRoll = (groupId: string, rollId: string) => {
-    setColourGroups((gs) =>
-      gs.map((g) => {
-        if (g.id !== groupId || g.rolls.length <= 1) return g
-        const target = g.rolls.find((r) => r.id === rollId)
-        if (target?.usedQty && target.usedQty > 0.004) return g
-        return { ...g, rolls: g.rolls.filter((r) => r.id !== rollId) }
-      }),
-    )
+  const addRow = (fromRow?: EntryRow) => {
+    const src = fromRow ?? rows[rows.length - 1]
+    const nextRow = makeBlankRow(src?.unit ?? f.billUnit, src)
+    focusNext.current = { rowId: nextRow.id, field: 'bale' }
+    setRows((prev) => [...prev, nextRow])
     setErrors((e) => ({ ...e, pieces: '' }))
   }
 
-  const applyPasteRolls = (groupId: string) => {
+  const removeRow = (rowId: string) => {
+    setRows((prev) => {
+      if (prev.length <= 1) return [makeBlankRow(f.billUnit)]
+      const target = prev.find((r) => r.id === rowId)
+      if (target?.usedQty && target.usedQty > 0.004) return prev
+      return prev.filter((r) => r.id !== rowId)
+    })
+    setErrors((e) => ({ ...e, pieces: '' }))
+  }
+
+  const applyImageToRow = (rowId: string, dataUrl: string) => {
+    const target = rows.find((r) => r.id === rowId)
+    updateRow(rowId, { image: dataUrl }, { skipTrailing: true })
+    const colourKey = target?.colour.trim().toLowerCase()
+    if (target && colourKey) saveColourImage(target.colour, dataUrl)
+  }
+
+  const removeImageFromRow = (rowId: string) => {
+    const target = rows.find((r) => r.id === rowId)
+    setRows((prev) => prev.map((r) => (r.id === rowId ? { ...r, image: undefined } : r)))
+    const colourKey = target?.colour.trim().toLowerCase()
+    if (target && colourKey) saveColourImage(target.colour, '')
+  }
+
+  const onImageFilePick = (rowId: string, file: File | undefined) => {
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        applyImageToRow(rowId, reader.result)
+      }
+    }
+    reader.readAsDataURL(file)
+  }
+
+  const applyPasteWeights = () => {
     const weights = parsePastedWeights(pasteText)
     if (weights.length === 0) return
-    const targetGroup = colourGroups.find((g) => g.id === groupId)
-    const pasteType: PieceType = targetGroup?.rolls[0]?.type ?? 'Roll'
-    const created: RollRow[] = weights.map((w) => ({
-      id: uid(),
-      type: pasteType,
-      qty: String(w),
-      unit: pasteUnit,
-      parcelNo: '',
-      remarks: '',
-    }))
-    setColourGroups((gs) =>
-      gs.map((g) => {
-        if (g.id !== groupId) return g
-        const nonEmpty = g.rolls.filter((r) => r.qty.trim() !== '' || Boolean(r.existingId))
-        const nextRolls = [
-          ...nonEmpty,
-          ...created,
-          { id: uid(), type: pasteType, qty: '', unit: pasteUnit, parcelNo: '', remarks: '' },
-        ]
-        return { ...g, rolls: nextRolls }
-      }),
-    )
+    setRows((prev) => {
+      const template = [...prev].reverse().find((r) => r.fabricName.trim() || r.qty.trim()) ?? prev[prev.length - 1]
+      const nonEmpty = prev.filter((r) => r.qty.trim() !== '' || Boolean(r.existingId) || r.parcelNo.trim() !== '')
+      const created: EntryRow[] = weights.map((w) => ({
+        ...makeBlankRow(template?.unit ?? f.billUnit, template),
+        qty: String(w),
+      }))
+      const last = created[created.length - 1]
+      return [...nonEmpty, ...created, makeBlankRow(last.unit, last)]
+    })
     setPasteText('')
-    setPasteGroupId(null)
+    setPasteOpen(false)
     setErrors((e) => ({ ...e, pieces: '' }))
   }
 
   const u = f.billUnit === 'kg' ? 'kg' : 'm'
+  const isTrailingBlankRow = (r: EntryRow, idx: number) =>
+    idx === rows.length - 1 && !r.qty.trim() && !r.parcelNo.trim() && !r.existingId
 
-  const allRolls = colourGroups.flatMap((g) => g.rolls.map((r) => ({ group: g, roll: r })))
-  const validRolls = allRolls.filter(({ roll }) => toNum(roll.qty) > 0)
-  const overallKg = round3(allRolls.reduce((s, { roll }) => (roll.unit === 'kg' ? s + Math.max(0, toNum(roll.qty)) : s), 0))
-  const overallM = round3(allRolls.reduce((s, { roll }) => (roll.unit === 'm' ? s + Math.max(0, toNum(roll.qty)) : s), 0))
+  const validRows = rows.filter((r) => toNum(r.qty) > 0)
+  const totalPhysicalPcs = validRows.reduce((s, r) => s + parsePcsCount(r.pcsCount), 0)
+  const distinctFabrics = new Set(validRows.map((r) => r.fabricName.trim().toLowerCase()).filter(Boolean))
+  const overallKg = round3(rows.reduce((s, r) => (r.unit === 'kg' ? s + Math.max(0, toNum(r.qty)) : s), 0))
+  const overallM = round3(rows.reduce((s, r) => (r.unit === 'm' ? s + Math.max(0, toNum(r.qty)) : s), 0))
   const billCompareTotal = f.billUnit === 'kg' ? overallKg : overallM
 
-  const totalValue = round2(
-    validRolls.reduce((s, { group, roll }) => s + toNum(roll.qty) * toNum(group.price), 0),
-  )
+  const totalValue = round2(validRows.reduce((s, r) => s + toNum(r.qty) * toNum(r.price), 0))
   const billAmt = toNum(f.billAmount)
   const valueDiff = round2(totalValue - billAmt)
 
@@ -478,33 +482,33 @@ export default function InwardNew() {
     const resolvedSupplier = (overrides?.supplier ?? f.supplier).trim()
     const resolvedLocation = (overrides?.supplierLocation ?? f.supplierLocation).trim()
     const resolvedTransport = (overrides?.transport ?? f.transport).trim()
-    const resolvedGroups = colourGroups.map((g) => {
-      const fabOv = overrides?.fabrics?.[g.fabricName.trim().toLowerCase()]
-      if (!fabOv) return g
+    const resolvedRows = validRows.map((r) => {
+      const fabOv = overrides?.fabrics?.[r.fabricName.trim().toLowerCase()]
+      if (!fabOv) return r
       return {
-        ...g,
-        fabricName: fabOv.name ?? g.fabricName,
-        price: fabOv.price !== undefined && !g.price.trim() ? fabOv.price : g.price,
-        gsm: fabOv.gsm !== undefined && !g.gsm.trim() ? fabOv.gsm : g.gsm,
-        width: fabOv.width !== undefined && !g.width.trim() ? fabOv.width : g.width,
-        image: fabOv.image !== undefined && !g.image ? fabOv.image : g.image,
+        ...r,
+        fabricName: fabOv.name ?? r.fabricName,
+        price: fabOv.price !== undefined && !r.price.trim() ? fabOv.price : r.price,
+        gsm: fabOv.gsm !== undefined && !r.gsm.trim() ? fabOv.gsm : r.gsm,
+        width: fabOv.width !== undefined && !r.width.trim() ? fabOv.width : r.width,
+        image: fabOv.image !== undefined && !r.image ? fabOv.image : r.image,
       }
     })
 
-    // Deduplicate fabric specs across cloth boxes while preserving distinct rates/fabrics/GSM/widths/images
+    // Deduplicate fabric specs across rows so 9 bales of the same fabric create 1 InwardFabric spec & 9 Pieces
     const fabricBySpec = new Map<string, { id: string; name: string; price: number; gsm?: string; width?: string; image?: string }>()
-    const fabricIdByGroup = new Map<string, string>()
-    for (const g of resolvedGroups) {
-      const name = g.fabricName.trim()
-      const price = toNum(g.price)
-      const gsm = g.gsm.trim()
-      const width = g.width.trim()
-      const img = g.image || undefined
+    const fabricIdByRow = new Map<string, string>()
+    for (const r of resolvedRows) {
+      const name = r.fabricName.trim()
+      const price = toNum(r.price)
+      const gsm = r.gsm.trim()
+      const width = r.width.trim()
+      const img = r.image || undefined
       const specKey = `${name.toLowerCase()}|${round2(price)}|${gsm.toLowerCase()}|${width.toLowerCase()}|${img ? img.slice(-24) : ''}`
       let entry = fabricBySpec.get(specKey)
       if (!entry) {
         entry = {
-          id: g.fabricId || uid(),
+          id: r.fabricId || uid(),
           name,
           price,
           ...(gsm ? { gsm } : {}),
@@ -513,7 +517,7 @@ export default function InwardNew() {
         }
         fabricBySpec.set(specKey, entry)
       }
-      fabricIdByGroup.set(g.id, entry.id)
+      fabricIdByRow.set(r.id, entry.id)
     }
 
     let saved: Inward | null = null
@@ -533,16 +537,17 @@ export default function InwardNew() {
       billUnit: f.billUnit,
       billQty: toNum(f.billQty),
       fabrics: [...fabricBySpec.values()],
-      pieces: validRolls.map(({ group, roll }) => ({
-        ...(roll.existingId ? { id: roll.existingId } : {}),
-        fabricId: fabricIdByGroup.get(group.id) ?? group.fabricId,
-        type: roll.type,
-        qty: round3(toNum(roll.qty)),
-        unit: roll.unit,
-        colour: group.colour.trim(),
-        ...(roll.parcelNo.trim() ? { parcelNo: roll.parcelNo.trim() } : {}),
-        ...(roll.altQty && roll.altQty > 0 ? { altQty: roll.altQty, altMeasure: roll.altMeasure } : {}),
-        remarks: roll.remarks.trim(),
+      pieces: resolvedRows.map((r) => ({
+        ...(r.existingId ? { id: r.existingId } : {}),
+        fabricId: fabricIdByRow.get(r.id) ?? r.fabricId,
+        type: r.type,
+        qty: round3(toNum(r.qty)),
+        ...(parsePcsCount(r.pcsCount) > 1 ? { pcsCount: parsePcsCount(r.pcsCount) } : {}),
+        unit: r.unit,
+        colour: r.colour.trim(),
+        ...(r.parcelNo.trim() ? { parcelNo: r.parcelNo.trim() } : {}),
+        ...(r.altQty && r.altQty > 0 ? { altQty: r.altQty, altMeasure: r.altMeasure } : {}),
+        remarks: r.remarks.trim(),
       })),
     }
     const ok = run(
@@ -554,7 +559,7 @@ export default function InwardNew() {
       },
       existing
         ? `Inward ${f.no.trim()} updated ✓`
-        : `Inward ${f.no.trim()} saved ✓ · ${validRolls.length} rolls across ${colourGroups.length} colours added`,
+        : `Inward ${f.no.trim()} saved ✓ · ${totalPhysicalPcs} ${totalPhysicalPcs === 1 ? 'piece' : 'pieces'} (${resolvedRows.length} ${resolvedRows.length === 1 ? 'entry' : 'entries'})`,
     )
     if (ok && saved) {
       navigate(openPrint ? `/inward/${(saved as Inward).id}/packing-slip` : existing ? `/inward/${(saved as Inward).id}` : '/inward')
@@ -568,30 +573,24 @@ export default function InwardNew() {
     if (!f.supplier.trim()) e.supplier = 'Required'
     if (!(toNum(f.billQty) > 0)) e.billQty = 'Enter the bill quantity'
 
-    const emptyColourGroup = colourGroups.find((g) => !g.rolls.some((r) => toNum(r.qty) > 0))
-    const invalidRoll = colourGroups.some((g) =>
-      g.rolls.some((r, idx) => {
-        const isTrailingBlank = idx === g.rolls.length - 1 && !r.qty.trim() && !r.existingId
-        if (isTrailingBlank) return false
-        return !(toNum(r.qty) > 0)
-      }),
-    )
-    const missingFabric = colourGroups.find((g) => !g.fabricName.trim())
+    const invalidRow = rows.some((r, idx) => {
+      if (isTrailingBlankRow(r, idx)) return false
+      return !(toNum(r.qty) > 0)
+    })
+    const missingFabric = validRows.find((r) => !r.fabricName.trim())
 
-    if (colourGroups.length === 0 || validRolls.length === 0) {
-      e.pieces = 'Add at least one cloth group and roll weight'
+    if (validRows.length === 0) {
+      e.pieces = 'Add at least one fabric row with quantity'
     } else if (missingFabric) {
-      e.pieces = `Enter Fabric Name for ${missingFabric.colour.trim() || 'every cloth'}`
-    } else if (emptyColourGroup) {
-      e.pieces = `Enter at least one roll quantity for ${emptyColourGroup.colour.trim() || 'every cloth'}`
-    } else if (invalidRoll) {
-      e.pieces = 'Every entered roll must be greater than 0 (delete any unwanted blank rows)'
+      e.pieces = 'Enter Fabric Name for every entered row'
+    } else if (invalidRow) {
+      e.pieces = 'Every entered row must have quantity greater than 0 (delete unwanted blank rows)'
     }
 
     setErrors(e)
     if (Object.values(e).some(Boolean)) return
 
-    // Check if Supplier / Transport / any Fabric Name is missing from Masters → prompt to save full details
+    // Prompt to save any new Supplier / Transport / Fabric Name to Masters
     const queue: MasterPrompt[] = []
     const matchedSupForCheck = findSupplier(f.supplier)
     const supTrsForCheck = supplierTransportsList(matchedSupForCheck, db.inwards, f.supplier)
@@ -606,12 +605,12 @@ export default function InwardNew() {
       }
     }
     const seenFabs = new Set<string>()
-    for (const g of colourGroups) {
-      const fn = g.fabricName.trim()
+    for (const r of validRows) {
+      const fn = r.fabricName.trim()
       const fk = fn.toLowerCase()
       if (fn && !seenFabs.has(fk) && !findFabric(fn)) {
         seenFabs.add(fk)
-        queue.push({ kind: 'fabric', name: fn, groupId: g.id })
+        queue.push({ kind: 'fabric', name: fn, rowId: r.id })
       }
     }
     if (queue.length > 0) {
@@ -668,16 +667,16 @@ export default function InwardNew() {
 
   const applyFabricSaved = (saved: FabricMaster, oldName: string, fromQueue: boolean) => {
     const oldKey = oldName.trim().toLowerCase()
-    setColourGroups((gs) =>
-      gs.map((g) => {
-        if (g.fabricName.trim().toLowerCase() !== oldKey) return g
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.fabricName.trim().toLowerCase() !== oldKey) return r
         return {
-          ...g,
+          ...r,
           fabricName: saved.name,
-          price: !g.price.trim() && saved.purchaseRate > 0 ? String(saved.purchaseRate) : g.price,
-          gsm: !g.gsm.trim() && saved.gsm.trim() ? saved.gsm.trim() : g.gsm,
-          width: !g.width.trim() && saved.width.trim() ? saved.width.trim() : g.width,
-          image: !g.image && saved.image ? saved.image : g.image,
+          price: !r.price.trim() && saved.purchaseRate > 0 ? String(saved.purchaseRate) : r.price,
+          gsm: !r.gsm.trim() && saved.gsm.trim() ? saved.gsm.trim() : r.gsm,
+          width: !r.width.trim() && saved.width.trim() ? saved.width.trim() : r.width,
+          image: !r.image && saved.image ? saved.image : r.image,
         }
       }),
     )
@@ -703,9 +702,9 @@ export default function InwardNew() {
   const activeSubtitle = saveQueue
     ? `Step ${saveQueue.index + 1} of ${saveQueue.items.length} — New ${activePrompt?.kind} entered in this inward. Save full details to ${activePrompt?.kind === 'supplier' ? 'Party Master' : activePrompt?.kind === 'transport' ? 'Transport Master' : 'Fabric Master'}.`
     : undefined
-  const activeFabricGroup =
+  const activeFabricRow =
     activePrompt?.kind === 'fabric'
-      ? colourGroups.find((g) => g.id === activePrompt.groupId) ?? colourGroups.find((g) => g.fabricName.trim().toLowerCase() === activePrompt.name.toLowerCase())
+      ? rows.find((r) => r.id === activePrompt.rowId) ?? rows.find((r) => r.fabricName.trim().toLowerCase() === activePrompt.name.toLowerCase())
       : undefined
 
   const matchedSupplier = findSupplier(f.supplier)
@@ -730,7 +729,6 @@ export default function InwardNew() {
     [],
     [...masters.transports.map((t) => t.name), ...db.inwards.map((i) => i.transport)],
   )
-  // When an existing supplier has linked transports, show ONLY that supplier's transports in the dropdown
   const transports = supplierTransports.length > 0 && (matchedSupplier || f.supplier.trim()) ? supplierTransports : allTransports
   const knownFabrics = withUsed(
     [],
@@ -742,13 +740,19 @@ export default function InwardNew() {
     ],
   )
   const colourImages = db.colourImages ?? {}
+  const newFabricsCount = new Set(
+    validRows
+      .map((r) => r.fabricName.trim())
+      .filter((fn) => fn && !findFabric(fn))
+      .map((fn) => fn.toLowerCase()),
+  ).size
 
   return (
     <>
       <BackLink to={existing ? `/inward/${existing.id}` : '/inward'} label={existing ? existing.no : 'Inward'} />
       <PageTitle
         title={existing ? `Edit ${existing.no}` : 'New Inward'}
-        sub={existing ? `${existing.supplier} · GRD ${fmtDate(inwardDate(existing))}` : 'Fabric bought · Cloth Image & Roll Entry'}
+        sub={existing ? `${existing.supplier} · GRD ${fmtDate(inwardDate(existing))}` : 'Fabric bought · Invoice-Style Roll & Lump Entry'}
       />
 
       {/* 1. Bill & transport details */}
@@ -877,375 +881,424 @@ export default function InwardNew() {
         </div>
       </Card>
 
-      {/* 2. Colour-wise Fabric Roll Details */}
+      {/* 2. Smart Compact Invoice Table */}
       <Card
         className="mt-4"
-        title="Fabric Roll Details"
+        title="Invoice details"
         action={
           <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 ring-1 ring-indigo-200">
-              Cloth Image
-            </span>
-            <Button variant="secondary" className="!min-h-9 !px-3 text-xs font-semibold" onClick={addColourGroup}>
-              + Add Cloth
+            <button
+              type="button"
+              onClick={() => setShowSpecs((v) => !v)}
+              className={cx(
+                'min-h-8 rounded-lg border px-2.5 text-xs font-semibold transition',
+                showSpecs
+                  ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50',
+              )}
+            >
+              {showSpecs ? 'Hide GSM / Width' : '+ GSM / Width'}
+            </button>
+            <Button
+              variant="secondary"
+              className="!min-h-8 !px-2.5 text-xs font-semibold"
+              onClick={() => setPasteOpen((v) => !v)}
+            >
+              {pasteOpen ? 'Close Paste' : 'Paste Qty'}
+            </Button>
+            <Button variant="secondary" className="!min-h-8 !px-3 text-xs font-semibold" onClick={() => addRow()}>
+              + Add Row
             </Button>
           </div>
         }
       >
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {colourGroups.map((group, gIdx) => {
-            const hasUsedRoll = group.rolls.some((r) => (r.usedQty ?? 0) > 0.004)
-            const groupUnit: Measure = group.rolls[0]?.unit ?? f.billUnit
-            const groupType: PieceType = group.rolls[0]?.type ?? 'Roll'
-            const groupUnitCode = groupUnit === 'kg' ? 'kg' : 'm'
-            const groupKg = round3(group.rolls.reduce((s, r) => (r.unit === 'kg' ? s + Math.max(0, toNum(r.qty)) : s), 0))
-            const groupM = round3(group.rolls.reduce((s, r) => (r.unit === 'm' ? s + Math.max(0, toNum(r.qty)) : s), 0))
-            const colourKey = group.colour.trim().toLowerCase()
-            const savedImg = group.image || (colourKey ? colourImages[colourKey] : undefined)
-            const isPasteOpen = pasteGroupId === group.id
-            const onClothImagePick = (file: File | undefined) => {
-              if (!file) return
-              const reader = new FileReader()
-              reader.onload = () => {
-                if (typeof reader.result === 'string') {
-                  setGroup(group.id, { image: reader.result })
-                  if (colourKey) saveColourImage(group.colour, reader.result)
-                }
-              }
-              reader.readAsDataURL(file)
-            }
+        {pasteOpen && (
+          <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/60 p-2.5">
+            <Input
+              value={pasteText}
+              placeholder="Paste quantities separated by spaces/commas/lines: 195.2, 192.8, 188.8, 206.2"
+              onChange={(e) => setPasteText(e.target.value)}
+              className="!min-h-8 h-8 flex-1 text-xs"
+            />
+            <Button className="!min-h-8 h-8 px-3 text-xs" onClick={applyPasteWeights}>
+              Add Rows
+            </Button>
+          </div>
+        )}
 
-            return (
-              <div key={group.id} className="flex flex-col rounded-xl border border-slate-200 bg-white">
-                {/* Cloth Image uploader on the left | 4 Fabric Fields on the right */}
-                <div className="flex items-start gap-3 rounded-t-xl border-b border-slate-200 bg-slate-50/70 p-3">
-                  <div className="flex w-36 shrink-0 flex-col items-center gap-1.5">
-                    <div className="relative">
-                      <span className="absolute -left-1.5 -top-1.5 z-10 grid size-5 place-items-center rounded-full bg-indigo-600 text-[10px] font-bold text-white shadow-xs">
-                        {gIdx + 1}
-                      </span>
-                      <label className="group relative flex size-24 cursor-pointer flex-col items-center justify-center overflow-hidden rounded-xl border-2 border-dashed border-slate-300 bg-white text-center transition hover:border-indigo-400 hover:bg-indigo-50/30">
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="sr-only"
-                          aria-label={`Upload cloth image ${gIdx + 1}`}
-                          onChange={(e) => {
-                            onClothImagePick(e.target.files?.[0])
-                            e.target.value = ''
-                          }}
-                        />
-                        {savedImg ? (
-                          <img src={savedImg} alt={`Cloth ${gIdx + 1}`} className="size-full object-cover" />
-                        ) : (
-                          <span className="flex flex-col items-center px-1.5 text-[11px] font-semibold leading-tight text-slate-500 group-hover:text-indigo-700">
-                            <CameraIcon className="size-5 text-slate-400 group-hover:text-indigo-600" />
-                            <span className="mt-1 block">Add Cloth Photo</span>
-                          </span>
-                        )}
-                      </label>
-                    </div>
-                    <div className="flex w-full flex-wrap items-center justify-center gap-1">
-                      <label className="cursor-pointer rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100">
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="sr-only"
-                          onChange={(e) => {
-                            onClothImagePick(e.target.files?.[0])
-                            e.target.value = ''
-                          }}
-                        />
-                        {savedImg ? 'Change' : 'Upload'}
-                      </label>
+        <div className="overflow-x-auto lg:overflow-visible rounded-lg border border-slate-300 bg-white">
+          <table className="w-full min-w-[760px] border-collapse text-left text-xs lg:min-w-0">
+            <thead className="border-b border-slate-300 bg-slate-50 text-[11px] font-bold uppercase tracking-wide text-slate-600">
+              <tr className="whitespace-nowrap">
+                <th className="w-9 border-r border-slate-200 px-1.5 py-2 text-center">#</th>
+                <th className="w-12 border-r border-slate-200 px-1 py-2 text-center">Photo</th>
+                <th className="w-24 min-w-[88px] border-r border-slate-200 px-2 py-2">Bale No</th>
+                <th className="min-w-44 border-r border-slate-200 px-2 py-2">
+                  Fabric Name <span className="text-red-600">*</span>
+                </th>
+                {showSpecs && (
+                  <>
+                    <th className="w-14 border-r border-slate-200 px-1.5 py-2">GSM</th>
+                    <th className="w-14 border-r border-slate-200 px-1.5 py-2">Width</th>
+                  </>
+                )}
+                <th className="w-20 border-r border-slate-200 px-1.5 py-2 text-center">Type</th>
+                <th className="w-16 border-r border-slate-200 px-1.5 py-2 text-center">Unit</th>
+                <th className="w-12 border-r border-slate-200 px-1 py-2 text-center" title="Number of lumps/rolls combined in this row">
+                  Pcs
+                </th>
+                <th className="w-24 border-r border-slate-200 px-2 py-2 text-right">Quantity</th>
+                <th className="w-20 border-r border-slate-200 px-2 py-2 text-right">Rate (₹)</th>
+                <th className="w-24 border-r border-slate-200 px-2 py-2 text-right">Amount (₹)</th>
+                <th className="w-8 px-1 py-2 text-center" aria-label="Delete" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {rows.map((r, idx) => {
+                const rowUsed = (r.usedQty ?? 0) > 0.004
+                const qtyVal = toNum(r.qty)
+                const rateVal = toNum(r.price)
+                const rowAmt = round2(qtyVal * rateVal)
+                const trailing = isTrailingBlankRow(r, idx)
+                const invalidQty = !!errors.pieces && !trailing && !(qtyVal > 0)
+                const invalidFab = !!errors.pieces && qtyVal > 0 && !r.fabricName.trim()
+                const colourKey = r.colour.trim().toLowerCase()
+                const savedImg = r.image || (colourKey ? colourImages[colourKey] : undefined)
+                const menuOpen = photoMenuRowId === r.id
+
+                return (
+                  <tr
+                    key={r.id}
+                    className={cx(
+                      invalidQty || invalidFab ? 'bg-red-50/40' : 'hover:bg-slate-50/60',
+                      rowUsed && 'bg-amber-50/30',
+                    )}
+                  >
+                    <td className="border-r border-slate-200 px-1.5 py-1 text-center font-semibold text-slate-500 tabular-nums">
+                      {idx + 1}
+                    </td>
+
+                    {/* Smart compact Photo cell */}
+                    <td className="relative border-r border-slate-200 px-1 py-1 text-center">
                       <button
                         type="button"
-                        onClick={() => setCameraGroupId(group.id)}
-                        aria-label={`Capture live photo for cloth ${gIdx + 1}`}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100"
-                      >
-                        <CameraIcon className="size-3" />
-                        Camera
-                      </button>
-                      {savedImg && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setGroup(group.id, { image: undefined })
-                            if (colourKey) saveColourImage(group.colour, '')
-                          }}
-                          className="rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[10px] font-semibold text-red-700 hover:bg-red-100"
-                        >
-                          Remove
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="mb-0.5 block text-[11px] font-medium text-slate-600">
-                          Fabric Name <span className="text-red-600">*</span>
-                        </label>
-                        <Combo
-                          aria-label={`Colour ${gIdx + 1} fabric name`}
-                          value={group.fabricName}
-                          options={knownFabrics}
-                          placeholder="e.g. ZURIC 4 way lycra"
-                          onValue={(v) => setGroup(group.id, { fabricName: v })}
-                          addNewLabel="Fabric Master"
-                          onAddNew={(v) => setStandalonePrompt({ kind: 'fabric', name: v, groupId: group.id })}
-                          className="!min-h-8 h-8 text-xs font-medium"
-                        />
-                        {group.fabricName.trim() && !findFabric(group.fabricName) && (
-                          <button
-                            type="button"
-                            onClick={() => setStandalonePrompt({ kind: 'fabric', name: group.fabricName.trim(), groupId: group.id })}
-                            className="mt-0.5 block text-left text-[10px] font-semibold text-indigo-700 hover:underline"
-                          >
-                            New fabric · Save full details →
-                          </button>
+                        aria-label={`Cloth photo for row ${idx + 1}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setPhotoMenuRowId(menuOpen ? null : r.id)
+                        }}
+                        title={savedImg ? 'Click to view, change, or capture photo' : 'Add cloth photo (Upload / Camera)'}
+                        className={cx(
+                          'mx-auto flex size-7 items-center justify-center overflow-hidden rounded-md border transition',
+                          savedImg
+                            ? 'border-slate-300 bg-white hover:ring-2 hover:ring-indigo-300'
+                            : 'border-dashed border-slate-300 bg-slate-50 text-slate-400 hover:border-indigo-400 hover:text-indigo-600',
                         )}
-                      </div>
-                      <div>
-                        <label className="mb-0.5 block text-[11px] font-medium text-slate-600">
-                          Unit Price (₹/{groupUnitCode})
-                        </label>
-                        <NumInput
-                          aria-label={`Colour ${gIdx + 1} unit price`}
-                          value={group.price}
-                          placeholder="245"
-                          onValue={(v) => setGroup(group.id, { price: v })}
-                          className="!min-h-8 h-8 text-xs font-medium"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-0.5 block text-[11px] font-medium text-slate-600">GSM</label>
-                        <Input
-                          aria-label={`Colour ${gIdx + 1} GSM`}
-                          value={group.gsm}
-                          placeholder="220"
-                          onChange={(e) => setGroup(group.id, { gsm: e.target.value })}
-                          className="!min-h-8 h-8 text-xs font-medium"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-0.5 block text-[11px] font-medium text-slate-600">Width</label>
-                        <Input
-                          aria-label={`Colour ${gIdx + 1} Width`}
-                          value={group.width}
-                          placeholder="58"
-                          onChange={(e) => setGroup(group.id, { width: e.target.value })}
-                          className="!min-h-8 h-8 text-xs font-medium"
-                        />
-                      </div>
-                      <div className="col-span-2">
-                        <label className="mb-0.5 block text-[11px] font-medium text-slate-600">Bale / Parcel No.</label>
-                        <Input
-                          aria-label={`Colour ${gIdx + 1} Bale No`}
-                          value={group.rolls[0]?.parcelNo ?? ''}
-                          placeholder="e.g. 1"
-                          onChange={(e) => setGroupParcel(group.id, e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key !== 'Enter') return
+                      >
+                        {savedImg ? (
+                          <img src={savedImg} alt={`Cloth row ${idx + 1}`} className="size-full object-cover" />
+                        ) : (
+                          <CameraIcon className="size-3.5" />
+                        )}
+                      </button>
+
+                      {menuOpen && (
+                        <>
+                          <div className="fixed inset-0 z-40 bg-slate-900/20" onClick={() => setPhotoMenuRowId(null)} />
+                          <div
+                            role="dialog"
+                            aria-label={`Photo options for row ${idx + 1}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="fixed left-1/2 top-1/2 z-50 w-56 -translate-x-1/2 -translate-y-1/2 rounded-xl border border-slate-200 bg-white p-3 shadow-2xl"
+                          >
+                            <div className="mb-2 flex items-center justify-between text-xs font-bold text-slate-800">
+                              <span className="truncate">{r.fabricName.trim() || `Row ${idx + 1} Photo`}</span>
+                              <button
+                                type="button"
+                                onClick={() => setPhotoMenuRowId(null)}
+                                className="rounded px-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                              >
+                                ×
+                              </button>
+                            </div>
+                            {savedImg && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPreviewImg({ src: savedImg, alt: r.fabricName.trim() || `Row ${idx + 1}` })
+                                  setPhotoMenuRowId(null)
+                                }}
+                                className="mb-2 block w-full overflow-hidden rounded-lg border border-slate-200"
+                                title="Click to enlarge"
+                              >
+                                <img src={savedImg} alt="Preview" className="h-28 w-full object-cover" />
+                              </button>
+                            )}
+                            <div className="flex flex-col gap-1.5">
+                              <label className="flex cursor-pointer items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="sr-only"
+                                  onChange={(e) => {
+                                    onImageFilePick(r.id, e.target.files?.[0])
+                                    e.target.value = ''
+                                    setPhotoMenuRowId(null)
+                                  }}
+                                />
+                                {savedImg ? 'Upload / Replace' : 'Upload Photo'}
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPhotoMenuRowId(null)
+                                  setCameraRowId(r.id)
+                                }}
+                                className="flex items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                              >
+                                <CameraIcon className="size-3.5" />
+                                Live Camera
+                              </button>
+                              {savedImg && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    removeImageFromRow(r.id)
+                                    setPhotoMenuRowId(null)
+                                  }}
+                                  className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
+                                >
+                                  Remove Photo
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </td>
+
+                    {/* Bale / Case No */}
+                    <td className="border-r border-slate-200 p-0">
+                      <Input
+                        ref={(el) => {
+                          baleRefs.current[r.id] = el
+                        }}
+                        aria-label={`Row ${idx + 1} Bale No`}
+                        value={r.parcelNo}
+                        placeholder="e.g. 5402"
+                        onChange={(e) => updateRow(r.id, { parcelNo: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
                             e.preventDefault()
-                            const firstRoll = group.rolls[0]
-                            if (firstRoll) qtyRefs.current[firstRoll.id]?.focus()
-                          }}
-                          className="!min-h-8 h-8 text-xs font-medium"
-                        />
-                      </div>
-                    </div>
+                            qtyRefs.current[r.id]?.focus()
+                          }
+                        }}
+                        className={`${cellInputCls} font-mono font-medium`}
+                      />
+                    </td>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <div
-                          role="radiogroup"
-                          aria-label={`Colour ${gIdx + 1} type`}
-                          className="inline-flex rounded border border-slate-300 bg-white p-0.5"
-                        >
-                          {(['Lump', 'Roll'] as const).map((tp) => (
-                            <button
-                              key={tp}
-                              type="button"
-                              role="radio"
-                              aria-checked={groupType === tp}
-                              disabled={hasUsedRoll && groupType !== tp}
-                              onClick={() => setGroupType(group.id, tp)}
-                              className={cx(
-                                'h-5 rounded px-1.5 text-[10px] font-bold transition disabled:opacity-40',
-                                groupType === tp ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100',
-                              )}
-                            >
-                              {tp}
-                            </button>
-                          ))}
-                        </div>
-                        <div
-                          role="radiogroup"
-                          aria-label={`Colour ${gIdx + 1} unit`}
-                          className="inline-flex rounded border border-slate-300 bg-white p-0.5"
-                        >
-                          {(
-                            [
-                              { value: 'kg', label: 'KG' },
-                              { value: 'm', label: 'MTR' },
-                            ] as const
-                          ).map((opt) => (
-                            <button
-                              key={opt.value}
-                              type="button"
-                              role="radio"
-                              aria-checked={groupUnit === opt.value}
-                              disabled={hasUsedRoll && groupUnit !== opt.value}
-                              onClick={() => setGroupUnit(group.id, opt.value)}
-                              className={cx(
-                                'h-5 rounded px-1.5 text-[10px] font-bold transition disabled:opacity-40',
-                                groupUnit === opt.value ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100',
-                              )}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPasteGroupId(isPasteOpen ? null : group.id)
-                            setPasteText('')
-                            setPasteUnit(groupUnit)
-                          }}
-                          className="font-semibold text-indigo-600 hover:underline"
-                        >
-                          {isPasteOpen ? 'Close' : 'Paste'}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Delete colour ${group.colour || gIdx + 1}`}
-                          disabled={colourGroups.length <= 1 || hasUsedRoll}
-                          onClick={() => removeColourGroup(group.id)}
-                          title={hasUsedRoll ? 'Used in production' : colourGroups.length <= 1 ? 'At least one colour required' : 'Delete colour'}
-                          className="font-semibold text-red-600 hover:underline disabled:cursor-not-allowed disabled:text-slate-300 disabled:no-underline"
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                    {/* Fabric Name */}
+                    <td className="border-r border-slate-200 p-0">
+                      <Combo
+                        aria-label={`Row ${idx + 1} Fabric Name`}
+                        value={r.fabricName}
+                        options={knownFabrics}
+                        placeholder="e.g. MINI LACHKA"
+                        onValue={(v) => updateRow(r.id, { fabricName: v })}
+                        addNewLabel="Fabric Master"
+                        onAddNew={(v) => setStandalonePrompt({ kind: 'fabric', name: v, rowId: r.id })}
+                        className={`${cellInputCls} !pr-8 font-semibold`}
+                      />
+                    </td>
 
-                {isPasteOpen && (
-                  <div className="flex items-center gap-1.5 border-b border-indigo-200 bg-indigo-50/60 px-2.5 py-2">
-                    <Input
-                      value={pasteText}
-                      placeholder="26, 25.2, 26.2, 25.5"
-                      onChange={(e) => setPasteText(e.target.value)}
-                      className="!min-h-7 h-7 flex-1 text-xs"
-                    />
-                    <Button className="!min-h-7 h-7 px-2.5 text-xs" onClick={() => applyPasteRolls(group.id)}>
-                      Add
-                    </Button>
-                  </div>
-                )}
-
-                {/* Plain single-colour data entry table */}
-                <table className="w-full border-collapse text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wide text-slate-600">
-                      <th className="w-16 border-r border-slate-200 px-2 py-1.5 text-center">Sl No</th>
-                      <th className="px-2.5 py-1.5 text-left">
-                        {groupUnit === 'kg' ? 'Weight (KG)' : 'Length (MTR)'}
-                      </th>
-                      <th className="w-8 px-1 py-1.5" />
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {group.rolls.map((r, rIdx) => {
-                      const rowUsed = (r.usedQty ?? 0) > 0.004
-                      const qtyVal = toNum(r.qty)
-                      const isTrailingBlank = rIdx === group.rolls.length - 1 && !r.qty.trim() && !r.existingId
-                      const invalidEmpty = errors.pieces && !isTrailingBlank && !(qtyVal > 0)
-                      return (
-                        <tr key={r.id} className={invalidEmpty ? 'bg-red-50/40' : 'hover:bg-slate-50/50'}>
-                          <td className="border-r border-slate-200 px-2 py-0.5 text-center text-xs font-semibold text-slate-500 whitespace-nowrap tabular-nums">
-                            {r.type} {rIdx + 1}
-                          </td>
-                          <td className="p-0">
-                            <NumInput
-                              aria-label={`${group.colour || `Colour ${gIdx + 1}`} Roll ${rIdx + 1}`}
-                              ref={(el) => {
-                                qtyRefs.current[r.id] = el
-                              }}
-                              value={r.qty}
-                              enterKeyHint="next"
-                              placeholder="0"
-                              onValue={(v) => setRoll(group.id, r.id, { qty: v })}
-                              onKeyDown={(e) => {
-                                if (e.key === 'ArrowDown') {
-                                  const nextRoll = group.rolls[rIdx + 1]
-                                  if (nextRoll) {
-                                    e.preventDefault()
-                                    qtyRefs.current[nextRoll.id]?.focus()
-                                  }
-                                  return
-                                }
-                                if (e.key === 'ArrowUp') {
-                                  const prevRoll = group.rolls[rIdx - 1]
-                                  if (prevRoll) {
-                                    e.preventDefault()
-                                    qtyRefs.current[prevRoll.id]?.focus()
-                                  }
-                                  return
-                                }
-                                if (e.key !== 'Enter') return
-                                e.preventDefault()
-                                const nextRoll = group.rolls[rIdx + 1]
-                                if (nextRoll) {
-                                  const nextEl = qtyRefs.current[nextRoll.id]
-                                  if (nextEl) nextEl.focus()
-                                  else focusNext.current = nextRoll.id
-                                } else if (e.currentTarget.value.trim() !== '') {
-                                  addRoll(group.id, r)
-                                }
-                              }}
-                              className="!min-h-8 h-8 w-full !rounded-none !border-0 bg-transparent px-2.5 text-sm font-semibold tabular-nums focus:bg-indigo-50/40 focus:!ring-0"
-                            />
-                          </td>
-                          <td className="px-1 text-center">
-                            <button
-                              type="button"
-                              aria-label={`Delete Roll ${rIdx + 1} of ${group.colour || `Colour ${gIdx + 1}`}`}
-                              disabled={group.rolls.length <= 1 || rowUsed}
-                              onClick={() => removeRoll(group.id, r.id)}
-                              className="grid size-6 place-items-center rounded text-sm text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-30"
-                            >
-                              ×
-                            </button>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-
-                {/* Table footer */}
-                <div className="mt-auto flex items-center justify-between rounded-b-xl border-t border-slate-200 bg-slate-50 px-2.5 py-2 text-xs">
-                  <span className="text-[11px] text-slate-500">
-                    {group.rolls.filter((r) => toNum(r.qty) > 0).length} filled · Enter to next row
-                  </span>
-                  <div className="flex items-center gap-1.5 font-bold tabular-nums">
-                    {(groupKg > 0 || groupM === 0) && (
-                      <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">{fmtClean(groupKg)} KG</span>
+                    {/* Optional GSM & Width */}
+                    {showSpecs && (
+                      <>
+                        <td className="border-r border-slate-200 p-0">
+                          <Input
+                            aria-label={`Row ${idx + 1} GSM`}
+                            value={r.gsm}
+                            placeholder="220"
+                            onChange={(e) => updateRow(r.id, { gsm: e.target.value })}
+                            className={cellInputCls}
+                          />
+                        </td>
+                        <td className="border-r border-slate-200 p-0">
+                          <Input
+                            aria-label={`Row ${idx + 1} Width`}
+                            value={r.width}
+                            placeholder='58"'
+                            onChange={(e) => updateRow(r.id, { width: e.target.value })}
+                            className={cellInputCls}
+                          />
+                        </td>
+                      </>
                     )}
-                    {groupM > 0 && <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-indigo-700">{fmtClean(groupM)} MTR</span>}
+
+                    {/* Type: Roll / Lump */}
+                    <td className="border-r border-slate-200 p-0">
+                      <select
+                        aria-label={`Row ${idx + 1} Type`}
+                        value={r.type}
+                        disabled={rowUsed}
+                        onChange={(e) => updateRow(r.id, { type: e.target.value as PieceType })}
+                        className="h-8 w-full bg-transparent px-1.5 text-center text-xs font-semibold text-slate-700 focus:bg-indigo-50/50 focus:outline-none disabled:opacity-50"
+                      >
+                        <option value="Roll">Roll</option>
+                        <option value="Lump">Lump</option>
+                      </select>
+                    </td>
+
+                    {/* Unit: KG / MTR */}
+                    <td className="border-r border-slate-200 p-0">
+                      <select
+                        aria-label={`Row ${idx + 1} Unit`}
+                        value={r.unit}
+                        disabled={rowUsed}
+                        onChange={(e) => updateRow(r.id, { unit: e.target.value as Measure })}
+                        className="h-8 w-full bg-transparent px-1 text-center text-xs font-bold text-slate-700 focus:bg-indigo-50/50 focus:outline-none disabled:opacity-50"
+                      >
+                        <option value="kg">KG</option>
+                        <option value="m">MTR</option>
+                      </select>
+                    </td>
+
+                    {/* PCS (number of lumps/rolls combined in this row) */}
+                    <td className="border-r border-slate-200 p-0">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        aria-label={`Row ${idx + 1} Pcs`}
+                        value={r.pcsCount}
+                        placeholder="1"
+                        title="Number of lumps/rolls (1, 2, 3…)"
+                        onChange={(e) => updateRow(r.id, { pcsCount: e.target.value.replace(/[^0-9]/g, '') })}
+                        onBlur={() => {
+                          if (!r.pcsCount.trim() || parsePcsCount(r.pcsCount) < 1) {
+                            updateRow(r.id, { pcsCount: '1' }, { skipTrailing: true })
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            qtyRefs.current[r.id]?.focus()
+                          }
+                        }}
+                        className="h-8 w-full bg-transparent px-1 text-center text-xs font-bold tabular-nums text-indigo-700 focus:bg-indigo-50/50 focus:outline-none"
+                      />
+                    </td>
+
+                    {/* Quantity */}
+                    <td className="border-r border-slate-200 p-0">
+                      <NumInput
+                        ref={(el) => {
+                          qtyRefs.current[r.id] = el
+                        }}
+                        aria-label={`Row ${idx + 1} Quantity`}
+                        value={r.qty}
+                        placeholder="0"
+                        enterKeyHint="next"
+                        onValue={(v) => updateRow(r.id, { qty: v })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowDown') {
+                            const nextRow = rows[idx + 1]
+                            if (nextRow) {
+                              e.preventDefault()
+                              qtyRefs.current[nextRow.id]?.focus()
+                            }
+                            return
+                          }
+                          if (e.key === 'ArrowUp') {
+                            const prevRow = rows[idx - 1]
+                            if (prevRow) {
+                              e.preventDefault()
+                              qtyRefs.current[prevRow.id]?.focus()
+                            }
+                            return
+                          }
+                          if (e.key !== 'Enter') return
+                          e.preventDefault()
+                          const nextRow = rows[idx + 1]
+                          if (nextRow) {
+                            const target = baleRefs.current[nextRow.id]
+                            if (target) target.focus()
+                            else focusNext.current = { rowId: nextRow.id, field: 'bale' }
+                          } else if (e.currentTarget.value.trim() !== '') {
+                            addRow(r)
+                          }
+                        }}
+                        className={`${cellInputCls} text-right font-bold tabular-nums`}
+                      />
+                    </td>
+
+                    {/* Rate */}
+                    <td className="border-r border-slate-200 p-0">
+                      <NumInput
+                        aria-label={`Row ${idx + 1} Rate`}
+                        value={r.price}
+                        placeholder="0"
+                        onValue={(v) => updateRow(r.id, { price: v })}
+                        className={`${cellInputCls} text-right font-medium tabular-nums`}
+                      />
+                    </td>
+
+                    {/* Amount (Qty × Rate) */}
+                    <td className="border-r border-slate-200 px-2 py-1 text-right font-semibold tabular-nums text-slate-900">
+                      {rowAmt > 0 ? money(rowAmt) : '—'}
+                    </td>
+
+                    {/* Delete */}
+                    <td className="px-1 py-1 text-center">
+                      <button
+                        type="button"
+                        aria-label={`Delete row ${idx + 1}`}
+                        disabled={rows.length <= 1 || rowUsed}
+                        onClick={() => removeRow(r.id)}
+                        title={rowUsed ? 'Already used in production' : 'Remove row'}
+                        className="mx-auto grid size-6 place-items-center rounded text-sm text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-30"
+                      >
+                        ×
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+            <tfoot className="border-t border-slate-300 bg-slate-50 text-xs font-bold text-slate-900">
+              <tr>
+                <td className="border-r border-slate-200 px-2 py-2" colSpan={showSpecs ? 8 : 6}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Total: {validRows.length} {validRows.length === 1 ? 'row / bale' : 'rows / bales'}
+                      {newFabricsCount > 0 && (
+                        <span className="ml-2 font-medium text-indigo-700">
+                          · {newFabricsCount} new {newFabricsCount === 1 ? 'fabric' : 'fabrics'} (will prompt on save)
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-[11px] font-normal text-slate-500">
+                      Enter copies photo, fabric, type, unit, PCS &amp; rate
+                    </span>
                   </div>
-                </div>
-              </div>
-            )
-          })}
+                </td>
+                <td className="border-r border-slate-200 px-1 py-2 text-center tabular-nums text-indigo-700">
+                  {totalPhysicalPcs}
+                </td>
+                <td className="border-r border-slate-200 px-2 py-2 text-right tabular-nums">
+                  {[
+                    overallKg > 0 ? <div key="kg" className="text-emerald-700">{fmtClean(overallKg)} KG</div> : null,
+                    overallM > 0 ? <div key="m" className="text-indigo-700">{fmtClean(overallM)} MTR</div> : null,
+                    overallKg === 0 && overallM === 0 ? <span key="0">—</span> : null,
+                  ]}
+                </td>
+                <td className="border-r border-slate-200 px-2 py-2 text-right text-slate-400">—</td>
+                <td className="border-r border-slate-200 px-2 py-2 text-right tabular-nums">
+                  {money(totalValue)}
+                </td>
+                <td className="px-1 py-2" />
+              </tr>
+            </tfoot>
+          </table>
         </div>
 
         {errors.pieces && <p className="mt-3 text-sm font-medium text-red-600">{errors.pieces}</p>}
@@ -1254,12 +1307,20 @@ export default function InwardNew() {
         <div className="mt-5 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="rounded-lg bg-white p-3 ring-1 ring-slate-200/70">
-              <div className="text-xs font-medium text-slate-500">Total Colours</div>
-              <div className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">{colourGroups.length}</div>
+              <div className="text-xs font-medium text-slate-500">Total Fabrics / Rows</div>
+              <div className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">
+                {distinctFabrics.size}
+                <span className="ml-1.5 text-xs font-medium text-slate-500">({validRows.length} rows)</span>
+              </div>
             </div>
             <div className="rounded-lg bg-white p-3 ring-1 ring-slate-200/70">
-              <div className="text-xs font-medium text-slate-500">Total Rolls</div>
-              <div className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">{validRolls.length}</div>
+              <div className="text-xs font-medium text-slate-500">Total Lumps / Rolls</div>
+              <div className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">
+                {totalPhysicalPcs}
+                {totalPhysicalPcs > validRows.length && (
+                  <span className="ml-1.5 text-xs font-medium text-slate-500">({validRows.length} entries)</span>
+                )}
+              </div>
             </div>
             <div className="rounded-lg bg-white p-3 ring-1 ring-emerald-200/80">
               <div className="text-xs font-medium text-emerald-700">Overall KG Total</div>
@@ -1304,6 +1365,30 @@ export default function InwardNew() {
           Save &amp; Print Packing Slip
         </Button>
       </ActionBar>
+
+      {/* Lightbox preview for cloth photo */}
+      {previewImg && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4"
+          onClick={() => setPreviewImg(null)}
+        >
+          <div className="relative max-h-[90vh] max-w-2xl overflow-hidden rounded-2xl bg-white p-2 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <img src={previewImg.src} alt={previewImg.alt} className="max-h-[80vh] w-auto rounded-xl object-contain" />
+            <div className="flex items-center justify-between px-2 py-2 text-sm">
+              <span className="font-semibold text-slate-900">{previewImg.alt}</span>
+              <button
+                type="button"
+                onClick={() => setPreviewImg(null)}
+                className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <QuickAddSupplierModal
         open={activePrompt?.kind === 'supplier'}
@@ -1353,11 +1438,11 @@ export default function InwardNew() {
             ? {
                 name: activePrompt.name,
                 supplierName: f.supplier.trim(),
-                purchaseUnit: activeFabricGroup?.rolls[0]?.unit === 'm' ? 'mtr' : 'kgs',
-                purchaseRate: activeFabricGroup?.price ?? '',
-                gsm: activeFabricGroup?.gsm ?? '',
-                width: activeFabricGroup?.width ?? '',
-                image: activeFabricGroup?.image ?? '',
+                purchaseUnit: activeFabricRow?.unit === 'm' ? 'mtr' : 'kgs',
+                purchaseRate: activeFabricRow?.price ?? '',
+                gsm: activeFabricRow?.gsm ?? '',
+                width: activeFabricRow?.width ?? '',
+                image: activeFabricRow?.image ?? '',
               }
             : undefined
         }
@@ -1367,15 +1452,12 @@ export default function InwardNew() {
       />
 
       <CameraCaptureModal
-        open={cameraGroupId !== null}
+        open={cameraRowId !== null}
         title="Capture Cloth Photo"
-        onClose={() => setCameraGroupId(null)}
+        onClose={() => setCameraRowId(null)}
         onCapture={(dataUrl) => {
-          if (!cameraGroupId) return
-          const target = colourGroups.find((g) => g.id === cameraGroupId)
-          setGroup(cameraGroupId, { image: dataUrl })
-          const key = target?.colour.trim().toLowerCase()
-          if (target && key) saveColourImage(target.colour, dataUrl)
+          if (!cameraRowId) return
+          applyImageToRow(cameraRowId, dataUrl)
         }}
       />
     </>

@@ -20,6 +20,9 @@ export const qty3 = (n: number, m: Measure) => `${num3(n)} ${m === 'kg' ? 'KG' :
 /** ₹1,05,350.40 */
 export const money = (n: number) => `₹${num(n)}`
 
+/** Always shows 2 decimal places (paise), e.g. ₹2.00, ₹1.50, ₹0.00 */
+export const money2 = (n: number) => `₹${nf2.format(round2(n))}`
+
 export const measureLabel = (m: Measure) => (m === 'kg' ? 'kg' : 'm')
 export const measureName = (m: Measure) => (m === 'kg' ? 'Kg' : 'Metre')
 

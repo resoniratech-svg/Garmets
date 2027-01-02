@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { BackLink, CheckLine, FabricSwatch } from '../../components/shared'
 import { Badge, Button, Card, EmptyState, Info, PageTitle, Segmented, useRun } from '../../components/ui'
-import { inwardDate, inwardFabricOfPiece, inwardFabricTotals, inwardUnit, pieceAvailable, pieceCode, pieceColour, pieceStatus, pieceUnit, pieceUsed, productionTakes } from '../../data/derived'
+import { inwardDate, inwardFabricOfPiece, inwardFabricTotals, inwardUnit, pieceAvailable, pieceCode, pieceColour, piecePcsCount, pieceStatus, pieceUnit, pieceUsed, productionTakes } from '../../data/derived'
 import { fmtDate, money, num, num3, qty, round2, round3 } from '../../data/format'
 import { useData } from '../../data/store'
 
@@ -224,7 +224,7 @@ export default function InwardDetail() {
       </Card>
 
       <Card
-        title={`Fabric Roll Details (${inw.pieces.length})`}
+        title={`Fabric Roll Details (${summary.pieces}${summary.pieces !== inw.pieces.length ? ` · ${inw.pieces.length} entries` : ''})`}
         className="mt-4"
         action={
           <Segmented
@@ -260,7 +260,10 @@ export default function InwardDetail() {
                 <div key={g.key} className="rounded-xl border border-slate-200 bg-slate-50/40 p-3.5">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2.5">
                     <div className="text-sm font-bold text-slate-900">
-                      {gIdx + 1}. {g.label} · {g.pieces.length} {g.pieces.length === 1 ? 'Piece' : 'Pieces'}
+                      {gIdx + 1}. {g.label} · {(() => {
+                        const cnt = g.pieces.reduce((s, x) => s + piecePcsCount(x), 0)
+                        return `${cnt} ${cnt === 1 ? 'Piece' : 'Pieces'}`
+                      })()}
                     </div>
                     <div className="flex flex-wrap gap-2 text-xs font-bold tabular-nums">
                       {g.kgTotal > 0 && <span className="rounded bg-emerald-50 px-2 py-0.5 text-emerald-700">{num3(g.kgTotal)} KG</span>}
@@ -287,6 +290,11 @@ export default function InwardDetail() {
                           <span className="min-w-24 text-sm font-medium text-slate-900">{fab.name}</span>
                           {col && <Badge tone="indigo">{col}</Badge>}
                           <span className="flex-1 text-sm tabular-nums">
+                            {piecePcsCount(p) > 1 && (
+                              <span className="mr-1.5 inline-flex rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-bold text-indigo-700">
+                                {piecePcsCount(p)} {p.type === 'Lump' ? 'Lumps' : 'Rolls'}
+                              </span>
+                            )}
                             <b>{num3(p.qty)}</b> {pUnitLabel} <span className="text-slate-500">@ {money(fab.price || p.rate)}</span>
                           </span>
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -344,7 +352,13 @@ export default function InwardDetail() {
                     />
                     <div>
                       <div className="text-sm font-bold text-slate-900">
-                        {gIdx + 1}. {g.colour} · {g.pieces.length} {g.pieces.length === 1 ? 'Roll' : 'Rolls'}
+                        {gIdx + 1}. {g.colour} · {(() => {
+                          const cnt = g.pieces.reduce((s, x) => s + piecePcsCount(x), 0)
+                          const allLump = g.pieces.every((x) => x.type === 'Lump')
+                          const allRoll = g.pieces.every((x) => x.type !== 'Lump')
+                          const noun = allLump ? (cnt === 1 ? 'Lump' : 'Lumps') : allRoll ? (cnt === 1 ? 'Roll' : 'Rolls') : cnt === 1 ? 'Piece' : 'Pieces'
+                          return `${cnt} ${noun}`
+                        })()}
                       </div>
                     </div>
                   </div>
@@ -371,6 +385,11 @@ export default function InwardDetail() {
                         <span className="min-w-24 text-sm font-medium text-slate-900">{fab.name}</span>
                         <span className="w-12 text-xs text-slate-600">{p.type}</span>
                         <span className="flex-1 text-sm tabular-nums">
+                          {piecePcsCount(p) > 1 && (
+                            <span className="mr-1.5 inline-flex rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-bold text-indigo-700">
+                              {piecePcsCount(p)} {p.type === 'Lump' ? 'Lumps' : 'Rolls'}
+                            </span>
+                          )}
                           <b>{num3(p.qty)}</b> {pUnitLabel} <span className="text-slate-500">@ {money(fab.price || p.rate)}</span>
                           {p.parcelNo && <span className="ml-2 text-xs font-medium text-indigo-700">Bale No. {p.parcelNo}</span>}
                           {p.altQty && p.altMeasure && (

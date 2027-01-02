@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
+import { CameraCaptureModal, CameraIcon } from '../../../components/CameraCaptureModal'
 import { QuickAddFabricModal, QuickAddSupplierModal, QuickAddTransportModal } from '../../../components/MasterQuickAddModals'
 import { BackLink } from '../../../components/shared'
 import {
@@ -37,6 +38,7 @@ const poTone = (s: PurchaseOrderStatus) => {
 interface PoFormItem {
   id: string
   fabricName: string
+  image: string
   colour: string
   gsm: string
   width: string
@@ -48,6 +50,7 @@ interface PoFormItem {
 const blankItem = (unit: Measure = 'kg'): PoFormItem => ({
   id: uid(),
   fabricName: '',
+  image: '',
   colour: '',
   gsm: '',
   width: '',
@@ -200,9 +203,14 @@ export default function PurchaseMaster() {
                 cell: (po) => (
                   <div className="space-y-0.5 text-xs">
                     {po.items.map((x) => (
-                      <div key={x.id}>
-                        <b>{x.fabricName}</b>
-                        {x.colour ? ` (${x.colour})` : ''} · {num3(x.qty)} {x.unit} @ {money(x.rate)}
+                      <div key={x.id} className="flex items-center gap-1.5">
+                        {x.image && (
+                          <img src={x.image} alt={x.fabricName} className="size-5 shrink-0 rounded border border-slate-200 object-cover" />
+                        )}
+                        <span>
+                          <b>{x.fabricName}</b>
+                          {x.colour ? ` (${x.colour})` : ''} · {num3(x.qty)} {x.unit} @ {money(x.rate)}
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -486,6 +494,7 @@ function PurchaseOrderModal({
   const [supplierLocation, setSupplierLocation] = useState(initial?.supplierLocation ?? '')
   const [gstStateCode, setGstStateCode] = useState(initial?.gstStateCode ?? '')
   const [transportName, setTransportName] = useState(initial?.transportName ?? '')
+  const [crossingTransport, setCrossingTransport] = useState(initial?.crossingTransport ?? '')
   const [status, setStatus] = useState<PurchaseOrderStatus>(initial?.status ?? 'Ordered')
   const [notes, setNotes] = useState(initial?.notes ?? '')
   const [items, setItems] = useState<PoFormItem[]>(() =>
@@ -493,6 +502,7 @@ function PurchaseOrderModal({
       ? initial.items.map((x) => ({
           id: x.id,
           fabricName: x.fabricName,
+          image: x.image ?? '',
           colour: x.colour ?? '',
           gsm: x.gsm ?? '',
           width: x.width ?? '',
@@ -502,6 +512,8 @@ function PurchaseOrderModal({
         }))
       : [blankItem('kg')],
   )
+  const [cameraRowId, setCameraRowId] = useState<string | null>(null)
+  const [previewImg, setPreviewImg] = useState<{ src: string; alt: string } | null>(null)
   const [quickAdd, setQuickAdd] = useState<
     | { kind: 'supplier'; name: string }
     | { kind: 'transport'; name: string }
@@ -529,6 +541,15 @@ function PurchaseOrderModal({
       if (!supplierLocation.trim() && sup.city.trim()) setSupplierLocation(sup.city.trim())
       if (!gstStateCode.trim() && sup.gstStateCode?.trim()) setGstStateCode(sup.gstStateCode.trim())
       if (!transportName.trim() && sup.transportName.trim()) setTransportName(sup.transportName.trim())
+      if (!crossingTransport.trim() && sup.crossingTransport?.trim()) setCrossingTransport(sup.crossingTransport.trim())
+    }
+  }
+
+  const pickTransport = (name: string) => {
+    setTransportName(name)
+    const tr = masters.transports.find((t) => t.name.trim().toLowerCase() === name.trim().toLowerCase())
+    if (tr && !crossingTransport.trim() && tr.crossingDelivery?.trim()) {
+      setCrossingTransport(tr.crossingDelivery.trim())
     }
   }
 
@@ -543,6 +564,7 @@ function PurchaseOrderModal({
             if (!r.rate.trim() && fab.purchaseRate > 0) next.rate = String(fab.purchaseRate)
             if (!r.gsm.trim() && fab.gsm.trim()) next.gsm = fab.gsm.trim()
             if (!r.width.trim() && fab.width.trim()) next.width = fab.width.trim()
+            if (!r.image && fab.image) next.image = fab.image
             next.unit = fab.purchaseUnit.toLowerCase().startsWith('m') ? 'm' : 'kg'
           }
         }
@@ -555,11 +577,23 @@ function PurchaseOrderModal({
   const totalKg = round3(items.filter((x) => x.unit === 'kg').reduce((s, x) => s + toNum(x.qty), 0))
   const totalM = round3(items.filter((x) => x.unit === 'm').reduce((s, x) => s + toNum(x.qty), 0))
 
+  const onItemImagePick = (rowId: string, file: File | undefined) => {
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        updateItem(rowId, { image: reader.result })
+      }
+    }
+    reader.readAsDataURL(file)
+  }
+
   const submit = () => {
     const cleanItems: PurchaseOrderItem[] = items
       .map((x) => ({
         id: x.id,
         fabricName: x.fabricName.trim(),
+        ...(x.image ? { image: x.image } : {}),
         ...(x.colour.trim() ? { colour: x.colour.trim() } : {}),
         ...(x.gsm.trim() ? { gsm: x.gsm.trim() } : {}),
         ...(x.width.trim() ? { width: x.width.trim() } : {}),
@@ -580,6 +614,7 @@ function PurchaseOrderModal({
         ...(supplierLocation.trim() ? { supplierLocation: supplierLocation.trim() } : {}),
         ...(gstStateCode.trim() ? { gstStateCode: gstStateCode.trim() } : {}),
         ...(transportName.trim() ? { transportName: transportName.trim() } : {}),
+        ...(crossingTransport.trim() ? { crossingTransport: crossingTransport.trim() } : {}),
         status,
         ...(notes.trim() ? { notes: notes.trim() } : {}),
         ...(initial?.linkedInwardId ? { linkedInwardId: initial.linkedInwardId, linkedInwardNo: initial.linkedInwardNo } : {}),
@@ -654,10 +689,18 @@ function PurchaseOrderModal({
               <Combo
                 value={transportName}
                 options={transportOpts}
-                onValue={setTransportName}
+                onValue={pickTransport}
                 addNewLabel="Transport Master"
                 onAddNew={(v) => setQuickAdd({ kind: 'transport', name: v })}
                 placeholder="Pick from Transport Master…"
+              />
+            </Field>
+            <Field label="Crossing Transport">
+              <Combo
+                value={crossingTransport}
+                options={transportOpts}
+                onValue={setCrossingTransport}
+                placeholder="Optional crossing transport…"
               />
             </Field>
           </div>
@@ -670,9 +713,67 @@ function PurchaseOrderModal({
               </Button>
             </div>
             <div className="space-y-2">
-              {items.map((row) => (
-                <div key={row.id} className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-white p-2.5 sm:grid-cols-[1.6fr_0.9fr_0.7fr_0.7fr_0.8fr_0.6fr_0.8fr_auto] sm:items-end">
-                  <Field label="Fabric *" className="col-span-2 sm:col-span-1">
+              {items.map((row, idx) => (
+                <div
+                  key={row.id}
+                  className="grid grid-cols-2 gap-2.5 rounded-lg border border-slate-200 bg-white p-2.5 sm:grid-cols-[auto_1.5fr_1fr_0.9fr_0.6fr_0.9fr_auto] sm:items-end"
+                >
+                  {/* Image (Upload / Live Camera / Preview / Remove) */}
+                  <div className="col-span-2 flex flex-col gap-1 sm:col-span-1">
+                    <span className="text-sm font-medium text-slate-700">Image</span>
+                    <div className="flex items-center gap-1.5">
+                      {row.image ? (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewImg({ src: row.image, alt: row.fabricName.trim() || `Item ${idx + 1}` })}
+                          title="Click to view image"
+                          className="relative size-10 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-white hover:ring-2 hover:ring-indigo-300"
+                        >
+                          <img src={row.image} alt={row.fabricName || `Item ${idx + 1}`} className="size-full object-cover" />
+                        </button>
+                      ) : (
+                        <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50 text-slate-400">
+                          <CameraIcon className="size-4" />
+                        </div>
+                      )}
+                      <div className="flex flex-col gap-1">
+                        <div className="flex items-center gap-1">
+                          <label className="cursor-pointer rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100">
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="sr-only"
+                              aria-label={`Upload image for item ${idx + 1}`}
+                              onChange={(e) => {
+                                onItemImagePick(row.id, e.target.files?.[0])
+                                e.target.value = ''
+                              }}
+                            />
+                            {row.image ? 'Change' : 'Upload'}
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setCameraRowId(row.id)}
+                            aria-label={`Capture live image for item ${idx + 1}`}
+                            className="inline-flex cursor-pointer items-center gap-0.5 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                          >
+                            <CameraIcon className="size-2.5" />
+                            Cam
+                          </button>
+                        </div>
+                        {row.image && (
+                          <button
+                            type="button"
+                            onClick={() => updateItem(row.id, { image: '' })}
+                            className="w-fit rounded border border-red-200 bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-700 hover:bg-red-100"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <Field label="Quality Name *" className="col-span-2 sm:col-span-1">
                     <Combo
                       value={row.fabricName}
                       options={fabricOpts}
@@ -680,28 +781,22 @@ function PurchaseOrderModal({
                       addNewLabel="Fabric Master"
                       onAddNew={(v) => setQuickAdd({ kind: 'fabric', name: v, rowId: row.id })}
                       className="!min-h-9 text-xs"
-                      placeholder="Fabric name"
+                      placeholder="Quality name"
                     />
                   </Field>
-                  <Field label="Colour">
+                  <Field label="Colour Number">
                     <Input value={row.colour} onChange={(e) => updateItem(row.id, { colour: e.target.value })} className="!min-h-9 text-xs" placeholder="Opt." />
                   </Field>
-                  <Field label="GSM">
-                    <Input value={row.gsm} onChange={(e) => updateItem(row.id, { gsm: e.target.value })} className="!min-h-9 text-xs" />
-                  </Field>
-                  <Field label="Width">
-                    <Input value={row.width} onChange={(e) => updateItem(row.id, { width: e.target.value })} className="!min-h-9 text-xs" />
-                  </Field>
-                  <Field label="Qty *">
+                  <Field label="Order Quantity *">
                     <NumInput value={row.qty} onValue={(v) => updateItem(row.id, { qty: v })} className="!min-h-9 text-xs" placeholder="0" />
                   </Field>
                   <Field label="Unit">
-                    <Select value={row.unit} onChange={(e) => updateItem(row.id, { unit: e.target.value as Measure })} className="!min-h-9 text-xs">
+                    <Select value={row.unit} onChange={(e) => updateItem(row.id, { unit: e.target.value as Measure })} className="!h-9 !min-h-9 !py-0 text-xs">
                       <option value="kg">kg</option>
                       <option value="m">m</option>
                     </Select>
                   </Field>
-                  <Field label="Rate (₹)">
+                  <Field label="Price (₹)">
                     <NumInput value={row.rate} onValue={(v) => updateItem(row.id, { rate: v })} className="!min-h-9 text-xs" placeholder="0" />
                   </Field>
                   <button
@@ -756,6 +851,7 @@ function PurchaseOrderModal({
           if (quickAdd?.kind === 'fabric') {
             updateItem(quickAdd.rowId, {
               fabricName: fab.name,
+              ...(fab.image ? { image: fab.image } : {}),
               rate: fab.purchaseRate > 0 ? String(fab.purchaseRate) : '',
               gsm: fab.gsm,
               width: fab.width,
@@ -765,6 +861,39 @@ function PurchaseOrderModal({
           setQuickAdd(null)
         }}
       />
+
+      <CameraCaptureModal
+        open={cameraRowId !== null}
+        title="Capture Fabric Image"
+        onClose={() => setCameraRowId(null)}
+        onCapture={(dataUrl) => {
+          if (!cameraRowId) return
+          updateItem(cameraRowId, { image: dataUrl })
+        }}
+      />
+
+      {previewImg && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/80 p-4"
+          onClick={() => setPreviewImg(null)}
+        >
+          <div className="relative max-h-[90vh] max-w-2xl overflow-hidden rounded-2xl bg-white p-2 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <img src={previewImg.src} alt={previewImg.alt} className="max-h-[80vh] w-auto rounded-xl object-contain" />
+            <div className="flex items-center justify-between px-2 py-2 text-sm">
+              <span className="font-semibold text-slate-900">{previewImg.alt}</span>
+              <button
+                type="button"
+                onClick={() => setPreviewImg(null)}
+                className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   )
 }

@@ -9,6 +9,7 @@ import {
   inwardFabricTotals,
   inwardUnit,
   pieceColour,
+  piecePcsCount,
   pieceUnit,
 } from '../../data/derived'
 import { fmtDate, inWordsINR, money, num, num3, qty, round2, round3, toNum } from '../../data/format'
@@ -401,7 +402,7 @@ const buildRowsFromInward = (inw: ReturnType<typeof useData>['db']['inwards'][nu
       map.set(key, item)
       list.push(item)
     }
-    item.pcs += 1
+    item.pcs += piecePcsCount(pc)
     item.weight = round3(item.weight + pc.qty)
   }
   if (list.length === 0) return [newEmptyInvoiceRow('1')]

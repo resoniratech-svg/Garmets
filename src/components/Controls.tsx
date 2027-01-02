@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { BOM_ITEMS, BOM_UNITS, CHARGE_BASES, CHARGE_KEYS, CHARGE_ROWS, chargeLabel, COLOURS, emptyProcessCharges, unitChargeKey } from '../data/constants'
 import { bomPerPiece, bomRowAmount, canReturnBalance, chargesPerPiece, cuttingEntriesOf, cuttingEntryRawMaterial, gridTotal, isJobWork, jobWorkerNames, jobWorkPending, pcsUnitCount, processChargesSummary, rawMaterial, resolveVendorRate, sortSizes, stepOf, withUsed } from '../data/derived'
-import { fmtDate, money, num, qty, round2, toNum, todayISO } from '../data/format'
+import { fmtDate, money, money2, num, qty, round2, toNum, todayISO } from '../data/format'
 import { useData } from '../data/store'
 import type { BomRow, ChargeBasis, ChargeKey, Charges, DoneBy, Measure, PackedCell, PieceType, ProcessChargeConfig, Step, StyleDetails, UnitId } from '../data/types'
 import { Badge, Button, Combo, cx, Field, Input, Modal, NumInput, Segmented, Select, useRun, useToast } from './ui'
@@ -27,7 +27,7 @@ export const toBomDraft = (rows: BomRow[] = []): BomDraft[] =>
       id: b.id,
       item: b.item,
       unit,
-      rate: rateVal ? String(rateVal) : '',
+      rate: rateVal ? round2(rateVal).toFixed(2) : '',
     }
   })
 
@@ -103,7 +103,7 @@ export function BomPerPieceEditor({
     upd(row.id, {
       item: itemName,
       unit: mat.unit,
-      ...(isPiece ? { rate: String(mat.rate) } : {}),
+      ...(isPiece ? { rate: round2(mat.rate).toFixed(2) } : {}),
     })
   }
 
@@ -135,17 +135,17 @@ export function BomPerPieceEditor({
                   <td className="border-r border-slate-200 px-2.5 py-2 font-semibold text-slate-900">{b.item || '—'}</td>
                   <td className="border-r border-slate-200 px-2.5 py-2 text-slate-700">{unit}</td>
                   <td className="border-r border-slate-200 px-2.5 py-2 text-right tabular-nums text-slate-700">
-                    {money(baseRate)}
+                    {money2(baseRate)}
                   </td>
                   <td className="border-r border-slate-200 px-2.5 py-2 text-right font-semibold tabular-nums text-slate-900">
-                    {money(amt)}
+                    {money2(amt)}
                     {mult > 1 && baseRate > 0 && (
-                      <span className="block text-[10px] font-medium text-indigo-600">{mult} × {baseRate}</span>
+                      <span className="block text-[10px] font-medium text-indigo-600">{mult} × {round2(baseRate).toFixed(2)}</span>
                     )}
                   </td>
                   {pieces > 0 && (
                     <td className="px-2.5 py-2 text-right font-semibold tabular-nums text-slate-900">
-                      {money(round2(amt * pieces))}
+                      {money2(round2(amt * pieces))}
                     </td>
                   )}
                 </tr>
@@ -158,11 +158,11 @@ export function BomPerPieceEditor({
                 BOM total per piece
               </td>
               <td className="border-r border-slate-200 px-2.5 py-2.5 text-right tabular-nums">
-                {money(perPc)}/pc
+                {money2(perPc)}/pc
               </td>
               {pieces > 0 && (
                 <td className="px-2.5 py-2.5 text-right tabular-nums text-indigo-800">
-                  {money(round2(perPc * pieces))}
+                  {money2(round2(perPc * pieces))}
                 </td>
               )}
             </tr>
@@ -227,20 +227,25 @@ export function BomPerPieceEditor({
                     <td className="border-r border-slate-200 p-0">
                       <NumInput
                         value={b.rate}
-                        className={`${cellInputCls} text-right font-semibold`}
+                        className={`${cellInputCls} text-right font-semibold tabular-nums`}
                         onValue={(v) => upd(b.id, { rate: v })}
-                        placeholder="0"
+                        onBlur={() => {
+                          if (!b.rate.trim()) return
+                          const n = round2(toNum(b.rate))
+                          upd(b.id, { rate: n.toFixed(2) })
+                        }}
+                        placeholder="0.00"
                       />
                     </td>
                     <td className="border-r border-slate-200 px-2.5 py-1.5 text-right font-semibold tabular-nums text-slate-900">
-                      {money(amtPc)}
+                      {money2(amtPc)}
                       {mult > 1 && baseRate > 0 && (
-                        <span className="block text-[10px] font-medium text-indigo-600">{mult} × {baseRate}</span>
+                        <span className="block text-[10px] font-medium text-indigo-600">{mult} × {round2(baseRate).toFixed(2)}</span>
                       )}
                     </td>
                     {pieces > 0 && (
                       <td className="border-r border-slate-200 px-2.5 py-1.5 text-right font-semibold tabular-nums text-slate-900">
-                        {money(round2(amtPc * pieces))}
+                        {money2(round2(amtPc * pieces))}
                       </td>
                     )}
                     <td className="px-1.5 py-1 text-center">
@@ -270,11 +275,11 @@ export function BomPerPieceEditor({
                   BOM total per piece
                 </td>
                 <td className="border-r border-slate-200 px-2.5 py-2.5 text-right tabular-nums">
-                  {money(perPc)}/pc
+                  {money2(perPc)}/pc
                 </td>
                 {pieces > 0 && (
                   <td className="border-r border-slate-200 px-2.5 py-2.5 text-right tabular-nums text-indigo-800">
-                    {money(round2(perPc * pieces))}
+                    {money2(round2(perPc * pieces))}
                   </td>
                 )}
                 <td className="px-1.5 py-2.5" />

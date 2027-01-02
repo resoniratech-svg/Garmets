@@ -4,7 +4,7 @@ import { CuttingFields, fromCuttingDraft, toCuttingDraft, type CuttingDraft } fr
 import { BackLink, FabricSwatch } from '../../components/shared'
 import { Button, Card, cx, Field, Input, NumInput, PageTitle, Segmented, useRun } from '../../components/ui'
 import { nextProductionNo } from '../../data/api'
-import { fabricSummaries, inwardDate, inwardFabricOfPiece, pieceAvailable, pieceCode, pieceColour, pieceUnit, totals } from '../../data/derived'
+import { fabricSummaries, inwardDate, inwardFabricOfPiece, pieceAvailable, pieceCode, pieceColour, piecePcsCount, pieceUnit, totals } from '../../data/derived'
 import { money, num, num3, toNum } from '../../data/format'
 import { useData } from '../../data/store'
 import type { Inward, Measure, Piece } from '../../data/types'
@@ -454,6 +454,11 @@ export default function ProductionNewV2() {
                                     className={cx('py-1 pr-1 align-middle font-semibold text-slate-700 whitespace-nowrap', !isUsed && 'cursor-pointer')}
                                   >
                                     {a.piece.type} {rIdx + 1}
+                                    {piecePcsCount(a.piece) > 1 && (
+                                      <span className="ml-1 rounded bg-indigo-50 px-1 py-0.5 text-[10px] font-bold text-indigo-700">
+                                        {piecePcsCount(a.piece)}P
+                                      </span>
+                                    )}
                                   </td>
                                   <td
                                     onClick={() => !isUsed && togglePiece(a)}

@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router'
 import { ColumnCountToggle, InwardDocHeaderBar, InwardShortageExcessFooter, splitIntoColumns } from './InwardDocs'
 import { cx } from '../../components/ui'
 import { COMPANY, resolveColourSwatchHex } from '../../data/constants'
-import { checkQty, inwardDate, inwardFabricOfPiece, inwardFabricTotals, inwardUnit, pieceColour, pieceUnit } from '../../data/derived'
+import { checkQty, inwardDate, inwardFabricOfPiece, inwardFabricTotals, inwardUnit, pieceColour, piecePcsCount, pieceUnit } from '../../data/derived'
 import { fmtDate, money, num3, qty, round2, round3 } from '../../data/format'
 import { useData } from '../../data/store'
 
@@ -59,15 +59,16 @@ export default function InwardPackingSlip() {
       byKey.set(key, entry)
       colourBreakdowns.push(entry)
     }
-    if (pc.type === 'Lump') entry.lumps += 1
-    else entry.rolls += 1
+    const cnt = piecePcsCount(pc)
+    if (pc.type === 'Lump') entry.lumps += cnt
+    else entry.rolls += cnt
     if (pUnit === 'kg') entry.kgTotal = round3(entry.kgTotal + pc.qty)
     else entry.mTotal = round3(entry.mTotal + pc.qty)
     entry.amount = round2(entry.amount + pc.qty * rate)
   }
 
-  const lumpCount = inw.pieces.filter((p) => p.type === 'Lump').length
-  const rollCount = inw.pieces.length - lumpCount
+  const lumpCount = summary.lumps
+  const rollCount = summary.rolls
   const totalCountLabel =
     lumpCount > 0 && rollCount === 0
       ? `${summary.pieces} ${summary.pieces === 1 ? 'Lump' : 'Lumps'}`
@@ -194,7 +195,10 @@ export default function InwardPackingSlip() {
                   const rate = fab.price || pc.rate || 0
                   return (
                     <tr key={pc.id} className="break-inside-avoid">
-                      <td className={`${cell} text-center font-medium whitespace-nowrap tabular-nums`}>{pc.type} {pc.sno}</td>
+                      <td className={`${cell} text-center font-medium whitespace-nowrap tabular-nums`}>
+                        {pc.type} {pc.sno}
+                        {piecePcsCount(pc) > 1 && <span className="ml-1 text-[10px] font-bold text-indigo-700">({piecePcsCount(pc)}P)</span>}
+                      </td>
                       <td className={`${cell} font-semibold uppercase`}>
                         <span className="inline-flex items-center gap-1.5">
                           <span

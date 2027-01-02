@@ -50,6 +50,8 @@ export interface Piece {
   unit?: Measure
   /** Quantity taken by productions (0..qty) */
   usedQty: number
+  /** Number of physical lumps/rolls combined in this row (defaults to 1). */
+  pcsCount?: number
   rate: number
   colour?: string
   parcelNo?: string
@@ -857,6 +859,7 @@ export interface PurchaseOrderItem {
   id: string
   fabricMasterId?: string
   fabricName: string
+  image?: string
   colour?: string
   gsm?: string
   width?: string
@@ -876,6 +879,7 @@ export interface PurchaseOrder {
   gstStateCode?: string
   transportId?: string
   transportName?: string
+  crossingTransport?: string
   status: PurchaseOrderStatus
   notes?: string
   linkedInwardId?: string

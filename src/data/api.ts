@@ -119,7 +119,7 @@ export interface InwardInput {
   billUnit: Measure
   billQty: number
   fabrics: InwardFabric[]
-  pieces: { id?: string; code?: string; fabricId: string; type: PieceType; qty: number; unit?: Measure; colour?: string; parcelNo?: string; altQty?: number; altMeasure?: Measure; remarks?: string }[]
+  pieces: { id?: string; code?: string; fabricId: string; type: PieceType; qty: number; pcsCount?: number; unit?: Measure; colour?: string; parcelNo?: string; altQty?: number; altMeasure?: Measure; remarks?: string }[]
 }
 
 export function addInward(db: DB, input: InwardInput): Inward {
@@ -146,6 +146,7 @@ export function addInward(db: DB, input: InwardInput): Inward {
     const fab = fabrics.find((f) => f.id === p.fabricId)
     if (!fab) throw new Error(`Piece ${i + 1} needs a Particular (fabric)`)
     if (!(p.qty > 0)) throw new Error(`Piece ${i + 1} needs a quantity`)
+    const pcsCount = p.pcsCount != null && Number.isFinite(p.pcsCount) ? Math.max(1, Math.round(p.pcsCount)) : 1
     return {
       id: uid(),
       code: p.code?.trim() || `${inwNo}-${p.type === 'Roll' ? 'R' : 'L'}${i + 1}`,
@@ -153,6 +154,7 @@ export function addInward(db: DB, input: InwardInput): Inward {
       fabricId: fab.id,
       type: p.type,
       qty: round3(p.qty),
+      ...(pcsCount > 1 ? { pcsCount } : {}),
       ...(p.unit ? { unit: p.unit } : {}),
       usedQty: 0,
       rate: fab.price,
@@ -239,6 +241,7 @@ export function updateInward(db: DB, id: string, input: InwardInput): Inward {
     if (prev && round2(p.qty) < used - 0.004) {
       throw new Error(`Piece #${prev.sno} already used ${num(used)} ${curUnit} in production; quantity cannot be less.`)
     }
+    const pcsCount = p.pcsCount != null && Number.isFinite(p.pcsCount) ? Math.max(1, Math.round(p.pcsCount)) : 1
     return {
       id: prev?.id ?? p.id ?? uid(),
       code: p.code?.trim() || prev?.code || `${inwNo}-${p.type === 'Roll' ? 'R' : 'L'}${i + 1}`,
@@ -246,6 +249,7 @@ export function updateInward(db: DB, id: string, input: InwardInput): Inward {
       fabricId: fab.id,
       type: p.type,
       qty: round3(p.qty),
+      ...(pcsCount > 1 ? { pcsCount } : {}),
       ...(p.unit ? { unit: p.unit } : {}),
       usedQty: prev?.usedQty ?? 0,
       ...(prev?.usedIn ? { usedIn: prev.usedIn } : {}),
@@ -1704,6 +1708,7 @@ export interface PurchaseOrderInput {
   gstStateCode?: string
   transportId?: string
   transportName?: string
+  crossingTransport?: string
   status: PurchaseOrderStatus
   notes?: string
   linkedInwardId?: string
@@ -1721,6 +1726,7 @@ export function savePurchaseOrder(db: DB, input: PurchaseOrderInput, id?: string
       id: x.id || uid(),
       ...(x.fabricMasterId ? { fabricMasterId: x.fabricMasterId } : {}),
       fabricName: x.fabricName.trim(),
+      ...(x.image ? { image: x.image } : {}),
       ...(x.colour?.trim() ? { colour: x.colour.trim() } : {}),
       ...(x.gsm?.trim() ? { gsm: x.gsm.trim() } : {}),
       ...(x.width?.trim() ? { width: x.width.trim() } : {}),
@@ -1748,6 +1754,7 @@ export function savePurchaseOrder(db: DB, input: PurchaseOrderInput, id?: string
     ...(input.gstStateCode?.trim() ? { gstStateCode: input.gstStateCode.trim() } : {}),
     ...(input.transportId || matchedTr?.id ? { transportId: input.transportId || matchedTr?.id } : {}),
     ...(input.transportName?.trim() ? { transportName: input.transportName.trim() } : {}),
+    ...(input.crossingTransport?.trim() ? { crossingTransport: input.crossingTransport.trim() } : {}),
     status: input.status,
     ...(input.notes?.trim() ? { notes: input.notes.trim() } : {}),
     ...(input.linkedInwardId ? { linkedInwardId: input.linkedInwardId } : {}),

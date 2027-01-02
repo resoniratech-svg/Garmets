@@ -29,6 +29,7 @@ import {
   parseLaySizes,
   pcsUnitCount,
   pieceAvailable,
+  piecePcsCount,
   pieceUnit,
   productionTypeOf,
   rawMaterial,
@@ -1057,43 +1058,90 @@ describe('Colour-wise Cutting Master calculations', () => {
   })
 })
 
-describe('BOM pcs1 / pcs2 / pcsN unit multipliers', () => {
-  it('parses piece multipliers safely from unit strings', () => {
+describe('BOM pcs / N pcs unit multipliers', () => {
+  it('parses piece multipliers safely from both new ("2 pcs") and legacy ("pcs2") strings', () => {
     expect(pcsUnitCount('pcs')).toBe(1)
+    expect(pcsUnitCount('1 pcs')).toBe(1)
+    expect(pcsUnitCount('2 pcs')).toBe(2)
+    expect(pcsUnitCount('3PCS')).toBe(3)
+    expect(pcsUnitCount('4 pc')).toBe(4)
     expect(pcsUnitCount('pcs1')).toBe(1)
     expect(pcsUnitCount('pcs2')).toBe(2)
     expect(pcsUnitCount('PCS 3')).toBe(3)
     expect(pcsUnitCount('pc4')).toBe(4)
     expect(pcsUnitCount('pcs0')).toBe(1)
+    expect(pcsUnitCount('0 pcs')).toBe(1)
     expect(pcsUnitCount('gross')).toBe(1)
     expect(pcsUnitCount('kg')).toBe(1)
   })
 
-  it('computes rate per piece as multiplier × base rate without double-multiplying', async () => {
+  it('computes rate per piece as multiplier × base rate without double-multiplying and formats paise', async () => {
     const { fromBomDraft, toBomDraft } = await import('../components/Controls')
     const draft = [
-      { id: '1', item: 'MAIN LABLE', unit: 'pcs1', rate: '1.5' },
-      { id: '2', item: 'BUTTER PAPER', unit: 'pcs1', rate: '0.5' },
-      { id: '3', item: 'MRPSTIKKAR & TAG', unit: 'pcs1', rate: '2' },
-      { id: '4', item: 'PAKING COVER', unit: 'pcs1', rate: '5' },
-      { id: '5', item: 'MASTER BOX', unit: 'pcs2', rate: '4' },
-      { id: '6', item: 'LOGO STIKKAR', unit: 'pcs1', rate: '1' },
-      { id: '7', item: 'MASTER CORTOON', unit: 'pcs1', rate: '2' },
+      { id: '1', item: 'MAIN LABLE', unit: '1 pcs', rate: '1.5' },
+      { id: '2', item: 'BUTTER PAPER', unit: '1 pcs', rate: '0.5' },
+      { id: '3', item: 'MRPSTIKKAR & TAG', unit: '1 pcs', rate: '2' },
+      { id: '4', item: 'PAKING COVER', unit: '1 pcs', rate: '5' },
+      { id: '5', item: 'MASTER BOX', unit: '2 pcs', rate: '4' },
+      { id: '6', item: 'LOGO STIKKAR', unit: '1 pcs', rate: '1' },
+      { id: '7', item: 'MASTER CORTOON', unit: '1 pcs', rate: '2' },
     ]
     const saved = fromBomDraft(draft)
     expect(saved.find((b) => b.id === '5')).toEqual({
       id: '5',
       item: 'MASTER BOX',
       qtyPerPiece: 2,
-      unit: 'pcs2',
+      unit: '2 pcs',
       rate: 4,
     })
     expect(bomRowAmount(saved.find((b) => b.id === '5')!)).toBe(8)
     expect(bomPerPiece(saved)).toBe(20)
 
-    // Reloading into editor keeps base rate 4 (does NOT become 8 -> 16)
+    // Reloading into editor keeps base rate formatted with paise (does NOT become 8 -> 16)
     const reloaded = toBomDraft(saved)
-    expect(reloaded.find((b) => b.id === '5')?.rate).toBe('4')
+    expect(reloaded.find((b) => b.id === '5')?.rate).toBe('4.00')
+    expect(reloaded.find((b) => b.id === '1')?.rate).toBe('1.50')
     expect(bomPerPiece(fromBomDraft(reloaded))).toBe(20)
+  })
+})
+
+describe('Multi-lump / roll pcsCount on Inward pieces (FS/11103)', () => {
+  it('defaults missing/invalid pcsCount to 1 and sums physical counts without multiplying qty or value', () => {
+    expect(piecePcsCount({})).toBe(1)
+    expect(piecePcsCount({ pcsCount: 0 })).toBe(1)
+    expect(piecePcsCount({ pcsCount: 2 })).toBe(2)
+
+    const qtys = [195.2, 192.8, 188.8, 206.2, 197.8, 188.0, 203.6, 197.8, 193.6]
+    const inw: Inward = {
+      id: 'inw_fs11103',
+      no: 'FS/11103',
+      grd: '2026-12-14',
+      date: '2026-12-14',
+      supplier: 'AMARJYOTI TEX FAB',
+      billNo: 'FS/11103',
+      billDate: '2026-12-14',
+      billAmount: 179907.6,
+      billUnit: 'm',
+      billQty: 1763.8,
+      fabrics: [{ id: 'f1', name: 'MINI LACHKA', price: 102 }],
+      pieces: qtys.map((q, i) => ({
+        id: `p${i + 1}`,
+        sno: i + 1,
+        fabricId: 'f1',
+        type: 'Lump' as const,
+        qty: q,
+        pcsCount: 2,
+        unit: 'm' as const,
+        usedQty: 0,
+        rate: 102,
+      })),
+      createdAt: '2026-12-14T18:03',
+    }
+    const totals = inwardFabricTotals(inw)
+    expect(totals.lumps).toBe(18)
+    expect(totals.rolls).toBe(0)
+    expect(totals.pieces).toBe(18)
+    expect(totals.totalM).toBe(1763.8)
+    expect(totals.totalValue).toBe(179907.6)
   })
 })

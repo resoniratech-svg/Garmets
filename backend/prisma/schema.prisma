@@ -1,0 +1,1123 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  EMPLOYEE
+}
+
+enum AuthAuditAction {
+  LOGIN_SUCCESS
+  LOGIN_FAILED
+  LOGOUT
+  REFRESH_ROTATED
+  REFRESH_REUSE_DETECTED
+  PASSWORD_CHANGED
+  PASSWORD_RESET
+  ADMIN_CREATED
+  ADMIN_UPDATED
+  ADMIN_PERMISSIONS_UPDATED
+  EMPLOYEE_CREATED
+  EMPLOYEE_UPDATED
+  EMPLOYEE_STAGES_UPDATED
+  USER_STATUS_CHANGED
+}
+
+model User {
+  id                 String    @id @default(uuid()) @db.Uuid
+  username           String    @unique @db.VarChar(60)
+  email              String?   @unique @db.VarChar(120)
+  phone              String?   @db.VarChar(20)
+  fullName           String    @db.VarChar(120)
+  passwordHash       String
+  role               UserRole
+  isActive           Boolean   @default(true)
+  mustChangePassword Boolean   @default(false)
+  createdById        String?   @db.Uuid
+  lastLoginAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  createdBy              User?                     @relation("UserCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdUsers           User[]                    @relation("UserCreator")
+  adminModules           AdminModulePermission[]   @relation("AdminModuleOwner")
+  grantedModules         AdminModulePermission[]   @relation("AdminModuleGranter")
+  adminStageScopes       AdminStageScope[]         @relation("AdminStageOwner")
+  grantedStageScopes     AdminStageScope[]         @relation("AdminStageGranter")
+  employeeProfile        EmployeeProfile?          @relation("EmployeeUser")
+  createdEmployees       EmployeeProfile[]         @relation("EmployeeCreator")
+  assignedEmployeeStages EmployeeStageAssignment[] @relation("EmployeeStageAssigner")
+  refreshTokens          RefreshToken[]
+  actorAuditLogs         AuthAuditLog[]            @relation("AuditActor")
+  targetAuditLogs        AuthAuditLog[]            @relation("AuditTarget")
+  createdInwards         Inward[]                  @relation("InwardCreatedBy")
+  updatedInwards         Inward[]                  @relation("InwardUpdatedBy")
+  cancelledInwards       Inward[]                  @relation("InwardCancelledBy")
+  stockMovements         StockMovement[]           @relation("StockMovementCreatedBy")
+  mediaAssets            MediaAsset[]
+  productionsCreated     Production[]              @relation("ProductionCreatedBy")
+  productionsUpdated     Production[]              @relation("ProductionUpdatedBy")
+  cuttingNotesCreated    CuttingNote[]             @relation("CuttingNoteCreatedBy")
+  cuttingNotesUpdated    CuttingNote[]             @relation("CuttingNoteUpdatedBy")
+  balanceReturnsCreated  ProductionBalanceReturn[] @relation("BalanceReturnCreatedBy")
+
+  @@index([role, isActive])
+  @@index([createdById])
+  @@map("users")
+}
+
+model SystemModule {
+  id                  String   @id @default(uuid()) @db.Uuid
+  code                String   @unique @db.VarChar(64)
+  name                String   @db.VarChar(100)
+  description         String?
+  isAssignableToAdmin Boolean  @default(true)
+  isActive            Boolean  @default(true)
+  sortOrder           Int      @default(0)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  adminPermissions AdminModulePermission[]
+
+  @@index([isActive, sortOrder])
+  @@map("system_modules")
+}
+
+model ManufacturingStage {
+  id        String   @id @default(uuid()) @db.Uuid
+  code      String   @unique @db.VarChar(40)
+  name      String   @db.VarChar(100)
+  shortName String   @db.VarChar(40)
+  sortOrder Int
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  adminStageScopes    AdminStageScope[]
+  employeeAssignments EmployeeStageAssignment[]
+
+  @@index([isActive, sortOrder])
+  @@map("manufacturing_stages")
+}
+
+model AdminModulePermission {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @db.Uuid
+  moduleId    String   @db.Uuid
+  grantedById String   @db.Uuid
+  createdAt   DateTime @default(now())
+
+  user      User         @relation("AdminModuleOwner", fields: [userId], references: [id], onDelete: Cascade)
+  module    SystemModule @relation(fields: [moduleId], references: [id], onDelete: Restrict)
+  grantedBy User         @relation("AdminModuleGranter", fields: [grantedById], references: [id], onDelete: Restrict)
+
+  @@unique([userId, moduleId])
+  @@index([moduleId])
+  @@map("admin_module_permissions")
+}
+
+model AdminStageScope {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @db.Uuid
+  stageId     String   @db.Uuid
+  grantedById String   @db.Uuid
+  createdAt   DateTime @default(now())
+
+  user      User               @relation("AdminStageOwner", fields: [userId], references: [id], onDelete: Cascade)
+  stage     ManufacturingStage @relation(fields: [stageId], references: [id], onDelete: Restrict)
+  grantedBy User               @relation("AdminStageGranter", fields: [grantedById], references: [id], onDelete: Restrict)
+
+  @@unique([userId, stageId])
+  @@index([stageId])
+  @@map("admin_stage_scopes")
+}
+
+model EmployeeProfile {
+  id               String   @id @default(uuid()) @db.Uuid
+  userId           String   @unique @db.Uuid
+  employeeCode     String   @unique @db.VarChar(40)
+  designation      String?  @db.VarChar(80)
+  phone            String?  @db.VarChar(20)
+  notes            String?
+  createdByAdminId String   @db.Uuid
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user             User                      @relation("EmployeeUser", fields: [userId], references: [id], onDelete: Cascade)
+  createdByAdmin   User                      @relation("EmployeeCreator", fields: [createdByAdminId], references: [id], onDelete: Restrict)
+  stageAssignments EmployeeStageAssignment[]
+  productionPeople ProductionPerson[]
+
+  @@index([createdByAdminId])
+  @@index([isActive])
+  @@map("employee_profiles")
+}
+
+model EmployeeStageAssignment {
+  id                String   @id @default(uuid()) @db.Uuid
+  employeeProfileId String   @db.Uuid
+  stageId           String   @db.Uuid
+  assignedById      String   @db.Uuid
+  createdAt         DateTime @default(now())
+
+  employeeProfile EmployeeProfile    @relation(fields: [employeeProfileId], references: [id], onDelete: Cascade)
+  stage           ManufacturingStage @relation(fields: [stageId], references: [id], onDelete: Restrict)
+  assignedBy      User               @relation("EmployeeStageAssigner", fields: [assignedById], references: [id], onDelete: Restrict)
+
+  @@unique([employeeProfileId, stageId])
+  @@index([stageId])
+  @@map("employee_stage_assignments")
+}
+
+model RefreshToken {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  familyId     String    @db.Uuid
+  tokenHash    String    @unique @db.VarChar(128)
+  expiresAt    DateTime
+  usedAt       DateTime?
+  revokedAt    DateTime?
+  replacedById String?   @unique @db.Uuid
+  userAgent    String?
+  ipAddress    String?   @db.VarChar(64)
+  createdAt    DateTime  @default(now())
+
+  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  replacedBy RefreshToken? @relation("RefreshTokenChain", fields: [replacedById], references: [id], onDelete: SetNull)
+  replaces   RefreshToken? @relation("RefreshTokenChain")
+
+  @@index([userId, revokedAt])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+model AuthAuditLog {
+  id           String          @id @default(uuid()) @db.Uuid
+  actorUserId  String?         @db.Uuid
+  targetUserId String?         @db.Uuid
+  action       AuthAuditAction
+  metadata     Json?
+  ipAddress    String?         @db.VarChar(64)
+  createdAt    DateTime        @default(now())
+
+  actorUser  User? @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  targetUser User? @relation("AuditTarget", fields: [targetUserId], references: [id], onDelete: SetNull)
+
+  @@index([actorUserId, createdAt])
+  @@index([targetUserId, createdAt])
+  @@map("auth_audit_logs")
+}
+
+enum Measure {
+  kg
+  m
+}
+
+enum PieceType {
+  Lump
+  Roll
+}
+
+enum InwardKind {
+  purchase
+  balanceReturn
+}
+
+enum InwardStatus {
+  ACTIVE
+  CANCELLED
+}
+
+enum StockMovementType {
+  INWARD_RECEIPT
+  INWARD_ADJUSTMENT
+  INWARD_CANCELLATION
+  PRODUCTION_ALLOCATION
+  PRODUCTION_RETURN
+}
+
+model Inward {
+  id                 String       @id @default(cuid())
+  no                 String       @db.VarChar(60)
+  noNormalized       String       @unique @map("no_normalized") @db.VarChar(60)
+  grd                DateTime     @db.Date
+  supplier           String       @db.VarChar(150)
+  supplierNormalized String       @map("supplier_normalized") @db.VarChar(150)
+  supplierLocation   String?      @map("supplier_location") @db.VarChar(150)
+  transport          String?      @db.VarChar(150)
+  lrNo               String?      @map("lr_no") @db.VarChar(80)
+  lot                Int?
+  billNo             String?      @map("bill_no") @db.VarChar(80)
+  billNoNormalized   String?      @map("bill_no_normalized") @db.VarChar(80)
+  billDate           DateTime?    @map("bill_date") @db.Date
+  billAmount         Decimal      @default(0) @map("bill_amount") @db.Decimal(14, 2)
+  billUnit           Measure      @map("bill_unit")
+  billQty              Decimal      @map("bill_qty") @db.Decimal(12, 3)
+  transportFreight     Decimal?     @map("transport_freight") @db.Decimal(12, 2)
+  transportFreightPaid Boolean      @default(false) @map("transport_freight_paid")
+  kind                 InwardKind   @default(purchase)
+  status               InwardStatus @default(ACTIVE)
+  productionId         String?      @map("production_id") @db.VarChar(64)
+  purchaseOrderId      String?      @map("purchase_order_id")
+  cancelledAt          DateTime?    @map("cancelled_at")
+  cancelledById        String?      @map("cancelled_by_id") @db.Uuid
+  cancelReason         String?      @map("cancel_reason") @db.VarChar(500)
+  createdById          String       @map("created_by_id") @db.Uuid
+  updatedById          String?      @map("updated_by_id") @db.Uuid
+  createdAt            DateTime     @default(now()) @map("created_at")
+  updatedAt            DateTime     @updatedAt @map("updated_at")
+
+  createdBy       User                      @relation("InwardCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  updatedBy       User?                     @relation("InwardUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  cancelledBy     User?                     @relation("InwardCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  production      Production?               @relation("ProductionBalanceInwards", fields: [productionId], references: [id], onDelete: Restrict)
+  purchaseOrder   PurchaseOrder?            @relation("PurchaseOrderInwards", fields: [purchaseOrderId], references: [id], onDelete: SetNull)
+  fabrics         InwardFabric[]
+  pieces          InwardPiece[]
+  movements       StockMovement[]
+  productionTakes ProductionTake[]
+  balanceReturns  ProductionBalanceReturn[]
+
+  @@index([grd])
+  @@index([status, grd])
+  @@index([supplierNormalized])
+  @@index([purchaseOrderId])
+  @@map("inwards")
+}
+
+model InwardFabric {
+  id             String   @id @default(cuid())
+  inwardId       String   @map("inward_id")
+  name           String   @db.VarChar(150)
+  nameNormalized String   @map("name_normalized") @db.VarChar(150)
+  price          Decimal  @db.Decimal(12, 2)
+  colour         String?  @db.VarChar(80)
+  gsm            String?  @db.VarChar(40)
+  width          String?  @db.VarChar(40)
+  imageUrl       String?  @map("image_url") @db.VarChar(500)
+  mediaAssetId   String?  @map("media_asset_id")
+  sortOrder      Int      @default(0) @map("sort_order")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  inward     Inward        @relation(fields: [inwardId], references: [id], onDelete: Restrict)
+  mediaAsset MediaAsset?   @relation(fields: [mediaAssetId], references: [id], onDelete: SetNull)
+  pieces     InwardPiece[]
+
+  @@unique([id, inwardId])
+  @@index([inwardId, isActive])
+  @@index([nameNormalized])
+  @@map("inward_fabrics")
+}
+
+model InwardPiece {
+  id          String    @id @default(cuid())
+  inwardId    String    @map("inward_id")
+  fabricId    String    @map("fabric_id")
+  code        String?   @db.VarChar(60)
+  sno         Int
+  type        PieceType
+  unit        Measure
+  qty         Decimal   @db.Decimal(12, 3)
+  usedQty     Decimal   @default(0) @map("used_qty") @db.Decimal(12, 3)
+  pcsCount    Int       @default(1) @map("pcs_count")
+  rate        Decimal   @db.Decimal(12, 2)
+  colour      String?   @db.VarChar(80)
+  parcelNo    String?   @map("parcel_no") @db.VarChar(80)
+  layQty      Decimal?  @map("lay_qty") @db.Decimal(12, 3)
+  altQty      Decimal?  @map("alt_qty") @db.Decimal(12, 3)
+  altMeasure  Measure?  @map("alt_measure")
+  remarks     String?   @db.VarChar(250)
+  isActive    Boolean   @default(true) @map("is_active")
+  isCancelled Boolean   @default(false) @map("is_cancelled")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  inward          Inward           @relation(fields: [inwardId], references: [id], onDelete: Restrict)
+  fabric          InwardFabric     @relation(fields: [fabricId, inwardId], references: [id, inwardId], onDelete: Restrict)
+  movements       StockMovement[]
+  productionTakes ProductionTake[]
+  balanceReturns  ProductionBalanceReturn[]
+
+  @@unique([id, inwardId])
+  @@index([inwardId, fabricId])
+  @@index([isActive, isCancelled, usedQty])
+  @@index([unit, isActive, isCancelled])
+  @@map("inward_pieces")
+}
+
+model StockMovement {
+  id           String            @id @default(cuid())
+  inwardId     String            @map("inward_id")
+  pieceId      String            @map("piece_id")
+  movementType StockMovementType @map("movement_type")
+  stockKey     String            @map("stock_key") @db.VarChar(200)
+  measure      Measure
+  qtyDelta     Decimal           @map("qty_delta") @db.Decimal(12, 3)
+  unitRate     Decimal           @map("unit_rate") @db.Decimal(12, 2)
+  previousRate Decimal?          @map("previous_rate") @db.Decimal(12, 2)
+  referenceNo  String            @map("reference_no") @db.VarChar(60)
+  note         String?           @db.VarChar(300)
+  createdById  String            @map("created_by_id") @db.Uuid
+  createdAt    DateTime          @default(now()) @map("created_at")
+
+  inward    Inward      @relation(fields: [inwardId], references: [id], onDelete: Restrict)
+  piece     InwardPiece @relation(fields: [pieceId, inwardId], references: [id, inwardId], onDelete: Restrict)
+  createdBy User        @relation("StockMovementCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([stockKey, createdAt])
+  @@index([inwardId])
+  @@index([pieceId, inwardId])
+  @@map("stock_movements")
+}
+
+model MediaAsset {
+  id           String   @id @default(cuid())
+  storageKey   String   @unique @map("storage_key") @db.VarChar(255)
+  url          String   @db.VarChar(500)
+  originalName String   @map("original_name") @db.VarChar(255)
+  mimeType     String   @map("mime_type") @db.VarChar(100)
+  sizeBytes    Int      @map("size_bytes")
+  entityType   String?  @map("entity_type") @db.VarChar(60)
+  entityId     String?  @map("entity_id") @db.VarChar(64)
+  uploadedById String   @map("uploaded_by_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  uploadedBy    User           @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+  inwardFabrics      InwardFabric[]
+  fabricMasters      FabricMaster[]
+  colourImages       ColourImage[]
+  purchaseOrderItems PurchaseOrderItem[]
+
+  @@index([entityType, entityId])
+  @@map("media_assets")
+}
+
+model ProductCategory {
+  id             String   @id @default(cuid())
+  name           String   @db.VarChar(120)
+  nameNormalized String   @unique @map("name_normalized") @db.VarChar(120)
+  sortOrder      Int      @default(0) @map("sort_order")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  types  ProductType[]
+  styles Style[]
+  boms   BomTemplate[]
+
+  @@index([isActive, sortOrder])
+  @@map("product_categories")
+}
+
+model ProductType {
+  id             String   @id @default(cuid())
+  categoryId     String   @map("category_id")
+  name           String   @db.VarChar(120)
+  nameNormalized String   @map("name_normalized") @db.VarChar(120)
+  sortOrder      Int      @default(0) @map("sort_order")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  category ProductCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  styles   Style[]
+  boms     BomTemplate[]
+
+  @@unique([categoryId, nameNormalized])
+  @@index([categoryId, isActive, sortOrder])
+  @@map("product_types")
+}
+
+model SizeMaster {
+  id             String   @id @default(cuid())
+  name           String   @db.VarChar(40)
+  nameNormalized String   @unique @map("name_normalized") @db.VarChar(40)
+  sortOrder      Int      @default(0) @map("sort_order")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  styleSizeGroups StyleSizeGroup[]
+
+  @@index([isActive, sortOrder])
+  @@map("size_masters")
+}
+
+model Transport {
+  id               String   @id @default(cuid())
+  name             String   @db.VarChar(150)
+  nameNormalized   String   @map("name_normalized") @db.VarChar(150)
+  code             String?  @unique @db.VarChar(60)
+  address          String?  @db.VarChar(300)
+  city             String?  @db.VarChar(100)
+  gstNo            String?  @map("gst_no") @db.VarChar(30)
+  gstStateCode     String?  @map("gst_state_code") @db.VarChar(10)
+  transportType    String?  @map("transport_type") @db.VarChar(60)
+  contactPerson    String?  @map("contact_person") @db.VarChar(120)
+  mobile           String?  @db.VarChar(30)
+  bookingLocation  String?  @map("booking_location") @db.VarChar(150)
+  deliveryLocation String?  @map("delivery_location") @db.VarChar(150)
+  crossingDelivery String?  @map("crossing_delivery") @db.VarChar(150)
+  chargePerKg      Decimal? @map("charge_per_kg") @db.Decimal(12, 2)
+  fixedParcelRate  Decimal? @map("fixed_parcel_rate") @db.Decimal(12, 2)
+  isActive         Boolean  @default(true) @map("is_active")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  suppliers      Supplier[]
+  customers      Customer[]
+  purchaseOrders PurchaseOrder[]
+
+  @@index([nameNormalized])
+  @@index([isActive])
+  @@map("transports")
+}
+
+model Supplier {
+  id                String   @id @default(cuid())
+  name              String   @db.VarChar(150)
+  nameNormalized    String   @map("name_normalized") @db.VarChar(150)
+  mobile            String?  @db.VarChar(30)
+  category          String?  @db.VarChar(80)
+  address           String?  @db.VarChar(300)
+  city              String?  @db.VarChar(100)
+  pinNo             String?  @map("pin_no") @db.VarChar(20)
+  state             String?  @db.VarChar(80)
+  gstNo             String?  @map("gst_no") @db.VarChar(30)
+  gstStateCode      String?  @map("gst_state_code") @db.VarChar(10)
+  transportName     String?  @map("transport_name") @db.VarChar(150)
+  transports        String[] @default([])
+  crossingTransport String?  @map("crossing_transport") @db.VarChar(150)
+  transportId       String?  @map("transport_id")
+  isActive          Boolean  @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  transport      Transport?      @relation(fields: [transportId], references: [id], onDelete: SetNull)
+  fabricMasters  FabricMaster[]
+  purchaseOrders PurchaseOrder[]
+
+  @@index([nameNormalized])
+  @@index([isActive])
+  @@map("suppliers")
+}
+
+model Customer {
+  id                String   @id @default(cuid())
+  name              String   @db.VarChar(150)
+  nameNormalized    String   @map("name_normalized") @db.VarChar(150)
+  mobile            String?  @db.VarChar(30)
+  address           String?  @db.VarChar(300)
+  city              String?  @db.VarChar(100)
+  gstNo             String?  @map("gst_no") @db.VarChar(30)
+  state             String?  @db.VarChar(80)
+  transportName     String?  @map("transport_name") @db.VarChar(150)
+  crossingTransport String?  @map("crossing_transport") @db.VarChar(150)
+  transportId       String?  @map("transport_id")
+  isActive          Boolean  @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  transport Transport? @relation(fields: [transportId], references: [id], onDelete: SetNull)
+
+  @@index([nameNormalized])
+  @@index([isActive])
+  @@map("customers")
+}
+
+model JobWorkUnit {
+  id                 String   @id @default(cuid())
+  code               String?  @unique @db.VarChar(60)
+  unitName           String   @map("unit_name") @db.VarChar(150)
+  unitNameNormalized String   @map("unit_name_normalized") @db.VarChar(150)
+  workerName         String?  @map("worker_name") @db.VarChar(150)
+  mobile             String?  @db.VarChar(30)
+  address            String?  @db.VarChar(300)
+  city               String?  @db.VarChar(100)
+  gstNo              String?  @map("gst_no") @db.VarChar(30)
+  workTypes          String[] @default([]) @map("work_types")
+  isActive           Boolean  @default(true) @map("is_active")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  productionPeople ProductionPerson[]
+
+  @@index([unitNameNormalized])
+  @@index([isActive])
+  @@map("job_work_units")
+}
+
+model FabricMaster {
+  id             String   @id @default(cuid())
+  name           String   @db.VarChar(150)
+  nameNormalized String   @unique @map("name_normalized") @db.VarChar(150)
+  fabricType     String?  @map("fabric_type") @db.VarChar(60)
+  category       String?  @db.VarChar(80)
+  description    String?  @db.VarChar(150)
+  supplierName   String?  @map("supplier_name") @db.VarChar(150)
+  supplierId     String?  @map("supplier_id")
+  purchaseUnit   Measure  @default(kg) @map("purchase_unit")
+  purchaseRate   Decimal  @default(0) @map("purchase_rate") @db.Decimal(12, 2)
+  gsm            String?  @db.VarChar(40)
+  width          String?  @db.VarChar(40)
+  composition    String?  @db.VarChar(150)
+  fabricMode     String?  @map("fabric_mode") @db.VarChar(60)
+  imageUrl       String?  @map("image_url") @db.VarChar(500)
+  mediaAssetId   String?  @map("media_asset_id")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  supplier   Supplier?   @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  mediaAsset MediaAsset? @relation(fields: [mediaAssetId], references: [id], onDelete: SetNull)
+  styles     Style[]
+  boms       BomTemplate[]
+  poItems    PurchaseOrderItem[]
+
+  @@index([isActive])
+  @@index([supplierId])
+  @@index([mediaAssetId])
+  @@map("fabric_masters")
+}
+
+model RawMaterial {
+  id             String   @id @default(cuid())
+  name           String   @db.VarChar(150)
+  nameNormalized String   @unique @map("name_normalized") @db.VarChar(150)
+  unit           String   @db.VarChar(40)
+  rate           Decimal  @default(0) @db.Decimal(12, 2)
+  stockQty       Decimal? @map("stock_qty") @db.Decimal(12, 3)
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  bomMaterials  BomTemplateMaterial[]
+  styleBomItems StyleBomItem[]
+
+  @@index([isActive])
+  @@map("raw_materials")
+}
+
+enum BomChargeSection {
+  JOB_WORK
+  ADDITIONAL
+}
+
+model Style {
+  id                 String   @id @default(cuid())
+  styleName          String   @map("style_name") @db.VarChar(150)
+  styleNo            String   @map("style_no") @db.VarChar(80)
+  styleNoNormalized  String   @map("style_no_normalized") @db.VarChar(80)
+  styleNoRevised     String?  @map("style_no_revised") @db.VarChar(80)
+  product            String   @db.VarChar(120)
+  productCategory    String?  @map("product_category") @db.VarChar(120)
+  productCategoryId  String?  @map("product_category_id")
+  productTypeId      String?  @map("product_type_id")
+  fit                String?  @db.VarChar(80)
+  sleeves            String?  @db.VarChar(60)
+  fabric             String   @db.VarChar(150)
+  fabricType         String?  @map("fabric_type") @db.VarChar(60)
+  fabricMasterId     String?  @map("fabric_master_id")
+  colour             String?  @db.VarChar(80)
+  gsm                String?  @db.VarChar(40)
+  reedPick           String?  @map("reed_pick") @db.VarChar(60)
+  width              String?  @db.VarChar(40)
+  pattern            String   @default("") @db.VarChar(150)
+  patternNormalized  String   @default("") @map("pattern_normalized") @db.VarChar(150)
+  status             String   @default("Regular") @db.VarChar(40)
+  boxMode            String?  @map("box_mode") @db.VarChar(20)
+  fabricPerPiece     Decimal? @map("fabric_per_piece") @db.Decimal(12, 3)
+  fabricPerPieceUnit Measure? @map("fabric_per_piece_unit")
+  defaultMethod      String?  @map("default_method") @db.VarChar(20)
+  inHousePerPiece    Decimal? @map("in_house_per_piece") @db.Decimal(12, 3)
+  outsidePerPiece    Decimal? @map("outside_per_piece") @db.Decimal(12, 3)
+  hiddenFields       String[] @default([]) @map("hidden_fields")
+  customFields       Json?    @map("custom_fields")
+  applicableUnits    String[] @default([]) @map("applicable_units")
+  charges            Json     @default("{}")
+  isActive           Boolean  @default(true) @map("is_active")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  category       ProductCategory?     @relation(fields: [productCategoryId], references: [id], onDelete: SetNull)
+  type           ProductType?         @relation(fields: [productTypeId], references: [id], onDelete: SetNull)
+  fabricMaster   FabricMaster?        @relation(fields: [fabricMasterId], references: [id], onDelete: SetNull)
+  sizeGroups     StyleSizeGroup[]
+  bomItems       StyleBomItem[]
+  processCharges StyleProcessCharge[]
+  bomTemplates   BomTemplate[]
+  productions    Production[]
+  cuttings       ProductionCutting[]
+
+  @@unique([styleNoNormalized, patternNormalized])
+  @@index([product, isActive])
+  @@index([fabric])
+  @@index([isActive])
+  @@map("styles")
+}
+
+model StyleSizeGroup {
+  id             String   @id @default(cuid())
+  styleId        String   @map("style_id")
+  sizeMasterId   String?  @map("size_master_id")
+  label          String   @db.VarChar(80)
+  sizes          String[] @default([])
+  fabricPerPiece Decimal  @map("fabric_per_piece") @db.Decimal(12, 3)
+  makingRate     Decimal? @map("making_rate") @db.Decimal(12, 2)
+  sortOrder      Int      @default(0) @map("sort_order")
+
+  style      Style       @relation(fields: [styleId], references: [id], onDelete: Cascade)
+  sizeMaster SizeMaster? @relation(fields: [sizeMasterId], references: [id], onDelete: SetNull)
+
+  @@index([styleId, sortOrder])
+  @@map("style_size_groups")
+}
+
+model StyleBomItem {
+  id               String   @id @default(cuid())
+  styleId          String   @map("style_id")
+  rawMaterialId    String?  @map("raw_material_id")
+  item             String   @db.VarChar(150)
+  qtyPerPiece      Decimal  @map("qty_per_piece") @db.Decimal(12, 4)
+  unit             String   @db.VarChar(40)
+  rate             Decimal  @db.Decimal(12, 2)
+  consumeUnit      String?  @map("consume_unit") @db.VarChar(40)
+  conversionFactor Decimal? @map("conversion_factor") @db.Decimal(12, 4)
+  availableStock   Decimal? @map("available_stock") @db.Decimal(12, 3)
+  sortOrder        Int      @default(0) @map("sort_order")
+
+  style       Style        @relation(fields: [styleId], references: [id], onDelete: Cascade)
+  rawMaterial RawMaterial? @relation(fields: [rawMaterialId], references: [id], onDelete: SetNull)
+
+  @@index([styleId, sortOrder])
+  @@map("style_bom_items")
+}
+
+model StyleProcessCharge {
+  id            String  @id @default(cuid())
+  styleId       String  @map("style_id")
+  key           String  @db.VarChar(60)
+  label         String? @db.VarChar(120)
+  enabled       Boolean @default(true)
+  rate          Decimal @db.Decimal(12, 2)
+  basis         String  @default("per_piece") @db.VarChar(30)
+  doneBy        String  @default("own") @map("done_by") @db.VarChar(20)
+  vendor        String? @db.VarChar(150)
+  effectiveDate String? @map("effective_date") @db.VarChar(20)
+  sortOrder     Int     @default(0) @map("sort_order")
+
+  style Style @relation(fields: [styleId], references: [id], onDelete: Cascade)
+
+  @@index([styleId, sortOrder])
+  @@map("style_process_charges")
+}
+
+model BomTemplate {
+  id                String   @id @default(cuid())
+  name              String   @db.VarChar(150)
+  nameNormalized    String   @unique @map("name_normalized") @db.VarChar(150)
+  styleId           String?  @map("style_id")
+  styleName         String?  @map("style_name") @db.VarChar(150)
+  styleNo           String?  @map("style_no") @db.VarChar(80)
+  brand             String?  @db.VarChar(120)
+  productCategory   String?  @map("product_category") @db.VarChar(120)
+  productType       String?  @map("product_type") @db.VarChar(120)
+  productCategoryId String?  @map("product_category_id")
+  productTypeId     String?  @map("product_type_id")
+  fabricType        String?  @map("fabric_type") @db.VarChar(60)
+  fabricMasterId    String?  @map("fabric_master_id")
+  fabricRate        Decimal  @default(0) @map("fabric_rate") @db.Decimal(12, 2)
+  isActive          Boolean  @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  style        Style?                @relation(fields: [styleId], references: [id], onDelete: SetNull)
+  category     ProductCategory?      @relation(fields: [productCategoryId], references: [id], onDelete: SetNull)
+  type         ProductType?          @relation(fields: [productTypeId], references: [id], onDelete: SetNull)
+  fabricMaster FabricMaster?         @relation(fields: [fabricMasterId], references: [id], onDelete: SetNull)
+  materials    BomTemplateMaterial[]
+  charges      BomTemplateCharge[]
+  sizePrices   BomTemplateSizeRow[]
+
+  @@index([isActive])
+  @@index([styleId])
+  @@map("bom_templates")
+}
+
+model BomTemplateMaterial {
+  id            String  @id @default(cuid())
+  bomTemplateId String  @map("bom_template_id")
+  rawMaterialId String? @map("raw_material_id")
+  name          String  @db.VarChar(150)
+  qty           Decimal @db.Decimal(12, 3)
+  unit          String  @db.VarChar(40)
+  rate          Decimal @db.Decimal(12, 2)
+  sortOrder     Int     @default(0) @map("sort_order")
+
+  bomTemplate BomTemplate  @relation(fields: [bomTemplateId], references: [id], onDelete: Cascade)
+  rawMaterial RawMaterial? @relation(fields: [rawMaterialId], references: [id], onDelete: SetNull)
+
+  @@index([bomTemplateId, sortOrder])
+  @@map("bom_template_materials")
+}
+
+model BomTemplateCharge {
+  id            String           @id @default(cuid())
+  bomTemplateId String           @map("bom_template_id")
+  chargeSection BomChargeSection @map("charge_section")
+  name          String           @db.VarChar(150)
+  qty           Decimal          @db.Decimal(12, 3)
+  rate          Decimal          @db.Decimal(12, 2)
+  sortOrder     Int              @default(0) @map("sort_order")
+
+  bomTemplate BomTemplate @relation(fields: [bomTemplateId], references: [id], onDelete: Cascade)
+
+  @@index([bomTemplateId, chargeSection, sortOrder])
+  @@map("bom_template_charges")
+}
+
+model BomTemplateSizeRow {
+  id            String   @id @default(cuid())
+  bomTemplateId String   @map("bom_template_id")
+  sizeLabel     String   @map("size_label") @db.VarChar(80)
+  fabAvg        Decimal  @map("fab_avg") @db.Decimal(12, 4)
+  rmCost        Decimal? @map("rm_cost") @db.Decimal(12, 2)
+  abcAmount     Decimal? @map("abc_amount") @db.Decimal(12, 2)
+  landingPrice  Decimal? @map("landing_price") @db.Decimal(12, 2)
+  sortOrder     Int      @default(0) @map("sort_order")
+
+  bomTemplate BomTemplate @relation(fields: [bomTemplateId], references: [id], onDelete: Cascade)
+
+  @@index([bomTemplateId, sortOrder])
+  @@map("bom_template_size_rows")
+}
+
+enum ProductionPersonType {
+  inhouse
+  outside
+}
+
+model ProductionPerson {
+  id                String               @id @default(cuid())
+  name              String               @db.VarChar(150)
+  nameNormalized    String               @unique @map("name_normalized") @db.VarChar(150)
+  type              ProductionPersonType @default(outside)
+  sections          String[]             @default([])
+  phone             String?              @db.VarChar(30)
+  active            Boolean              @default(true)
+  employeeProfileId String?              @map("employee_profile_id") @db.Uuid
+  jobWorkUnitId     String?              @map("job_work_unit_id")
+  createdAt         DateTime             @default(now()) @map("created_at")
+  updatedAt         DateTime             @updatedAt @map("updated_at")
+
+  employeeProfile EmployeeProfile? @relation(fields: [employeeProfileId], references: [id], onDelete: SetNull)
+  jobWorkUnit     JobWorkUnit?        @relation(fields: [jobWorkUnitId], references: [id], onDelete: SetNull)
+  vendorRates     VendorRate[]
+  cuttings        ProductionCutting[]
+
+  @@index([active])
+  @@index([type, active])
+  @@index([employeeProfileId])
+  @@index([jobWorkUnitId])
+  @@map("production_people")
+}
+
+model VendorRate {
+  id                  String   @id @default(cuid())
+  vendor              String   @db.VarChar(150)
+  vendorNormalized    String   @map("vendor_normalized") @db.VarChar(150)
+  chargeKey           String   @map("charge_key") @db.VarChar(60)
+  chargeKeyNormalized String   @map("charge_key_normalized") @db.VarChar(60)
+  label               String?  @db.VarChar(120)
+  rate                Decimal  @db.Decimal(12, 2)
+  basis               String   @default("per_piece") @db.VarChar(30)
+  style               String?  @db.VarChar(80)
+  styleNormalized     String   @default("") @map("style_normalized") @db.VarChar(80)
+  product             String?  @db.VarChar(120)
+  productNormalized   String   @default("") @map("product_normalized") @db.VarChar(120)
+  personId            String?  @map("person_id")
+  isActive            Boolean  @default(true) @map("is_active")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  person ProductionPerson? @relation(fields: [personId], references: [id], onDelete: SetNull)
+
+  @@unique([vendorNormalized, chargeKeyNormalized, styleNormalized, productNormalized])
+  @@index([isActive])
+  @@index([chargeKeyNormalized])
+  @@index([personId])
+  @@map("vendor_rates")
+}
+
+// ============================================================
+// Phase 2 Milestone E1 — Production V2 Core & Fabric Allocation
+// ============================================================
+
+enum ProductionType {
+  woven
+  knitted
+}
+
+enum ManufacturingMethod {
+  inHouse
+  outside
+}
+
+model Production {
+  id                   String              @id @default(cuid())
+  no                   String              @db.VarChar(60)
+  noNormalized         String              @unique @map("no_normalized") @db.VarChar(60)
+  miId                 String              @unique @map("mi_id") @db.VarChar(40)
+  productionType       ProductionType      @map("production_type")
+  manufacturingMethod  ManufacturingMethod @default(inHouse) @map("manufacturing_method")
+  measure              Measure
+  fabricName           String              @map("fabric_name") @db.VarChar(150)
+  fabricNameNormalized String              @map("fabric_name_normalized") @db.VarChar(150)
+  styleId              String?             @map("style_id")
+  styleSnapshot        Json                @default("{}") @map("style_snapshot")
+  colour               String?             @db.VarChar(80)
+  sizeGroups           Json?               @map("size_groups")
+  bom                  Json?
+  notes                String?             @db.VarChar(1000)
+  charges              Json                @default("{}")
+  processCharges       Json?               @map("process_charges")
+  slipSettings         Json?               @map("slip_settings")
+  notesFormatVersion   Int                 @default(2) @map("notes_format_version")
+  closedAt             DateTime?           @map("closed_at")
+  createdById          String              @map("created_by_id") @db.Uuid
+  updatedById          String?             @map("updated_by_id") @db.Uuid
+  createdAt            DateTime            @default(now()) @map("created_at")
+  updatedAt            DateTime            @updatedAt @map("updated_at")
+
+  style     Style?           @relation(fields: [styleId], references: [id], onDelete: SetNull)
+  createdBy User             @relation("ProductionCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  updatedBy User?            @relation("ProductionUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  takes               ProductionTake[]
+  cuttings            ProductionCutting[]
+  balanceReturns      ProductionBalanceReturn[]
+  balanceReturnInwards Inward[]                  @relation("ProductionBalanceInwards")
+
+  @@index([measure, closedAt])
+  @@index([productionType, closedAt])
+  @@index([fabricNameNormalized])
+  @@index([createdAt])
+  @@map("productions")
+}
+
+model ProductionTake {
+  id           String   @id @default(cuid())
+  productionId String   @map("production_id")
+  inwardId     String   @map("inward_id")
+  pieceId      String   @map("piece_id")
+  qty          Decimal  @db.Decimal(12, 3)
+  rate         Decimal  @db.Decimal(12, 2)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  production Production  @relation(fields: [productionId], references: [id], onDelete: Restrict)
+  inward     Inward      @relation(fields: [inwardId], references: [id], onDelete: Restrict)
+  piece      InwardPiece @relation(fields: [pieceId, inwardId], references: [id, inwardId], onDelete: Restrict)
+
+  @@index([productionId])
+  @@index([inwardId])
+  @@index([pieceId, inwardId])
+  @@map("production_takes")
+}
+
+// ============================================================
+// Phase 2 Milestone E2 — Production Cuttings, Lay Marking & Notes
+// ============================================================
+
+enum CuttingStatus {
+  notSent
+  sent
+  received
+  submitted
+  confirmed
+  sentBack
+}
+
+model ProductionCutting {
+  id            String        @id @default(cuid())
+  productionId  String        @map("production_id")
+  no            Int
+  isEndBits     Boolean       @default(false) @map("is_end_bits")
+  colour        String        @default("") @db.VarChar(80)
+  styleId       String?       @map("style_id")
+  styleSnapshot Json          @default("{}") @map("style_snapshot")
+  sizeGrid      Json          @default("[]") @map("size_grid")
+  sizeGroups    Json?         @map("size_groups")
+  layMarkingAvg Decimal       @default(0) @map("lay_marking_avg") @db.Decimal(12, 3)
+  fabricToUse   Decimal?      @map("fabric_to_use") @db.Decimal(12, 3)
+  bom           Json          @default("[]")
+  charges       Json          @default("{}")
+  personId      String?       @map("person_id")
+  status        CuttingStatus @default(notSent)
+  form          Json?
+  sendBackNote  String?       @map("send_back_note") @db.VarChar(1000)
+  sentAt        DateTime?     @map("sent_at")
+  receivedAt    DateTime?     @map("received_at")
+  submittedAt   DateTime?     @map("submitted_at")
+  confirmedAt   DateTime?     @map("confirmed_at")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  production Production        @relation(fields: [productionId], references: [id], onDelete: Restrict)
+  style      Style?            @relation(fields: [styleId], references: [id], onDelete: SetNull)
+  person     ProductionPerson? @relation(fields: [personId], references: [id], onDelete: Restrict)
+  notes      CuttingNote[]
+
+  @@unique([productionId, no])
+  @@index([productionId, status])
+  @@index([personId])
+  @@index([styleId])
+  @@map("production_cuttings")
+}
+
+model CuttingNote {
+  id          String   @id @default(cuid())
+  cuttingId   String   @map("cutting_id")
+  text        String   @db.VarChar(2000)
+  createdById String   @map("created_by_id") @db.Uuid
+  updatedById String?  @map("updated_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  cutting   ProductionCutting @relation(fields: [cuttingId], references: [id], onDelete: Cascade)
+  createdBy User              @relation("CuttingNoteCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  updatedBy User?             @relation("CuttingNoteUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@index([cuttingId, createdAt])
+  @@map("cutting_notes")
+}
+
+// ============================================================
+// Phase 2 Milestone E3 — Production Balance Returns
+// ============================================================
+
+model ProductionBalanceReturn {
+  id           String    @id @default(cuid())
+  productionId String    @map("production_id")
+  inwardId     String    @map("inward_id")
+  pieceId      String    @map("piece_id")
+  qty          Decimal   @db.Decimal(12, 3)
+  rate         Decimal   @db.Decimal(12, 2)
+  pieceType    PieceType @default(Lump) @map("piece_type")
+  returnedAt   DateTime  @default(now()) @map("returned_at")
+  createdById  String    @map("created_by_id") @db.Uuid
+
+  production Production  @relation(fields: [productionId], references: [id], onDelete: Restrict)
+  inward     Inward      @relation(fields: [inwardId], references: [id], onDelete: Restrict)
+  piece      InwardPiece @relation(fields: [pieceId, inwardId], references: [id, inwardId], onDelete: Restrict)
+  createdBy  User        @relation("BalanceReturnCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([productionId, returnedAt])
+  @@index([inwardId])
+  @@index([pieceId, inwardId])
+  @@map("production_balance_returns")
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  ORDERED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+model PurchaseOrder {
+  id               String              @id @default(cuid())
+  poNo             String              @map("po_no") @db.VarChar(60)
+  poNoNormalized   String              @unique @map("po_no_normalized") @db.VarChar(60)
+  poDate           DateTime            @map("po_date") @db.Date
+  expectedDate     DateTime?           @map("expected_date") @db.Date
+  supplierId       String?             @map("supplier_id")
+  supplierName     String              @map("supplier_name") @db.VarChar(150)
+  supplierLocation String?             @map("supplier_location") @db.VarChar(150)
+  gstStateCode     String?             @map("gst_state_code") @db.VarChar(10)
+  transportId       String?             @map("transport_id")
+  transportName     String?             @map("transport_name") @db.VarChar(150)
+  crossingTransport String?             @map("crossing_transport") @db.VarChar(150)
+  status            PurchaseOrderStatus @default(ORDERED)
+  notes            String?             @db.VarChar(1000)
+  linkedInwardId   String?             @map("linked_inward_id")
+  linkedInwardNo   String?             @map("linked_inward_no") @db.VarChar(60)
+  createdById      String?             @map("created_by_id") @db.Uuid
+  updatedById      String?             @map("updated_by_id") @db.Uuid
+  createdAt        DateTime            @default(now()) @map("created_at")
+  updatedAt        DateTime            @updatedAt @map("updated_at")
+
+  supplier  Supplier?           @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  transport Transport?          @relation(fields: [transportId], references: [id], onDelete: SetNull)
+  items     PurchaseOrderItem[]
+  inwards   Inward[]            @relation("PurchaseOrderInwards")
+
+  @@index([status])
+  @@index([supplierId])
+  @@index([poDate])
+  @@map("purchase_orders")
+}
+
+model PurchaseOrderItem {
+  id                   String   @id @default(cuid())
+  purchaseOrderId      String   @map("purchase_order_id")
+  fabricMasterId       String?  @map("fabric_master_id")
+  fabricName           String   @map("fabric_name") @db.VarChar(150)
+  fabricNameNormalized String   @map("fabric_name_normalized") @db.VarChar(150)
+  imageUrl             String?  @map("image_url") @db.VarChar(500)
+  mediaAssetId         String?  @map("media_asset_id")
+  colour               String?  @db.VarChar(80)
+  gsm                  String?  @db.VarChar(40)
+  width                String?  @db.VarChar(40)
+  qty                  Decimal  @db.Decimal(12, 3)
+  receivedQty          Decimal  @default(0) @map("received_qty") @db.Decimal(12, 3)
+  unit                 Measure
+  rate                 Decimal  @default(0) @db.Decimal(12, 2)
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  fabricMaster  FabricMaster? @relation(fields: [fabricMasterId], references: [id], onDelete: SetNull)
+  mediaAsset    MediaAsset?   @relation(fields: [mediaAssetId], references: [id], onDelete: Restrict)
+
+  @@index([purchaseOrderId])
+  @@index([fabricMasterId])
+  @@index([mediaAssetId])
+  @@map("purchase_order_items")
+}
+
+model AppSettings {
+  id             Int      @id @default(1)
+  customSections Json     @default("[]") @map("custom_sections")
+  sectionLabels  Json     @default("{}") @map("section_labels")
+  hiddenSections Json     @default("[]") @map("hidden_sections")
+  styleFields    Json     @default("[]") @map("style_fields")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@map("app_settings")
+}
+
+model ColourImage {
+  id               String   @id @default(cuid())
+  colour           String   @db.VarChar(80)
+  colourNormalized String   @unique @map("colour_normalized") @db.VarChar(80)
+  imageUrl         String   @map("image_url") @db.VarChar(500)
+  mediaAssetId     String   @map("media_asset_id")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  mediaAsset MediaAsset @relation(fields: [mediaAssetId], references: [id], onDelete: Restrict)
+
+  @@index([mediaAssetId])
+  @@map("colour_images")
+}
